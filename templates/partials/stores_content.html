@@ -52,17 +52,17 @@
     <label class="block text-sm">
       <span class="text-stone-700">Store name</span>
       <input name="name" required maxlength="120" value="{{ manual_form.name if manual_form else '' }}"
-             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-500 px-3 text-base">
     </label>
     <label class="block text-sm">
       <span class="text-stone-700">Chain <span class="text-stone-500">(optional, e.g. ShopRite)</span></span>
       <input name="chain_name" maxlength="120" value="{{ manual_form.chain_name if manual_form else '' }}"
-             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-500 px-3 text-base">
     </label>
     <label class="block text-sm">
       <span class="text-stone-700">Address <span class="text-stone-500">(optional)</span></span>
       <input name="address" maxlength="255" value="{{ manual_form.address if manual_form else '' }}"
-             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-500 px-3 text-base">
     </label>
     <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
       Add and shop here

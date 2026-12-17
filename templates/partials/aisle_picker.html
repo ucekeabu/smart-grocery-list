@@ -15,7 +15,7 @@
         <p class="break-words text-xs text-stone-600">At {{ picker.store.name }} · optional, helps sort your next trip</p>
       </div>
       {# Skip just reloads the list without the panel. #}
-      <a href="{{ url_for('pages.trip') }}" hx-get="{{ url_for('pages.trip') }}"
+      <a href="{{ url_for('pages.trip') }}" hx-get="{{ url_for('pages.trip') }}" data-close-aisle-picker
          hx-select="#page-content" hx-target="#page-content" hx-swap="outerHTML"
          class="inline-flex h-11 shrink-0 items-center rounded-lg border border-stone-300 px-4 text-sm font-semibold text-stone-700 hover:bg-stone-50">
         Skip
@@ -98,7 +98,7 @@
         <label class="sr-only" for="typed-location">Another aisle or section</label>
         <input id="typed-location" name="typed_location" maxlength="40" autocomplete="off"
                value="{{ typed_location or '' }}" placeholder="Something else, e.g. Aisle 42 or Bulk bins"
-               class="h-11 min-w-0 flex-1 rounded-lg border border-stone-300 px-3 text-base">
+               class="h-11 min-w-0 flex-1 rounded-lg border border-stone-500 px-3 text-base">
         <button type="submit" class="h-11 shrink-0 rounded-lg bg-green-700 px-4 font-semibold text-white hover:bg-green-800">Save</button>
       </form>
     </div>

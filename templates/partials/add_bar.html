@@ -15,16 +15,13 @@
 
    hx-disinherit stops the text box from inheriting hx-disabled-elt: that
    setting is meant for submitting the form, not for fetching suggestions. #}
-<form id="add-form" class="relative mx-auto max-w-xl px-4 pt-2 pb-2"
+<form id="add-form" class="relative mx-auto max-w-xl px-4 pt-2 pb-2" aria-label="Add an item"
       hx-post="{{ url_for('pages.add_item') }}" hx-disabled-elt="find button[type=submit]"
       hx-disinherit="hx-disabled-elt" hx-sync="this:replace"
       hx-on:item-added="const box = this.querySelector('#new-item-name'); box.value = ''; box.focus()"
       method="post" action="{{ url_for('pages.add_item') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="page" value="{{ active_tab }}">
-
-  {# Autocomplete suggestions pop up above the bar. #}
-  <div id="suggestions" class="absolute inset-x-4 bottom-full mb-2"></div>
 
   <div class="flex gap-2">
     <label for="new-item-name" class="sr-only">Item name</label>
@@ -40,8 +37,11 @@
            hx-sync="closest form:abort" hx-indicator="#suggestions"
            hx-on:keydown="if (event.key === 'Escape') document.getElementById('suggestions').innerHTML = ''"
            aria-controls="suggestions"
-           class="h-12 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 text-base
-                  focus:border-green-700 focus:outline-none focus:ring-2 focus:ring-green-700/30">
+           class="h-12 min-w-0 flex-1 rounded-lg border border-stone-500 bg-white px-3 text-base
+                  placeholder:text-stone-500 focus:border-green-700 focus:outline-none focus:ring-2 focus:ring-green-700">
+    {# Autocomplete suggestions pop up above the bar. They come right after
+       the text box in the page, so Tab goes from the box to them. #}
+    <div id="suggestions" class="absolute inset-x-4 bottom-full mb-2"></div>
     <button type="submit"
             class="h-12 rounded-lg bg-green-700 px-5 font-semibold text-white hover:bg-green-800">
       Add

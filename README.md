@@ -68,9 +68,13 @@ instance/       grocery.db lives here (created automatically, not committed)
 
 ## Setup (macOS / Linux)
 
+You need **Python 3.11 or newer**. Check with `python3 --version`. The Python that comes with
+macOS is 3.9, which is too old: install a current one from https://www.python.org/downloads/,
+then use `python3.13` (or whichever version you installed) in the first command below.
+
 ```bash
 cd grocery-app
-python3 -m venv .venv
+python3.13 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt   # app + test tools (requirements.txt = app only)
 cp .env.example .env                  # optional locally; required in production
@@ -104,6 +108,10 @@ python app.py
 ```
 
 Open http://127.0.0.1:5001. (Port 5001 is used because macOS reserves 5000 for AirPlay.)
+Press Ctrl+C in the terminal to stop the app.
+
+Each time you open a new terminal, run `source .venv/bin/activate` again first (inside the
+`grocery-app` folder); without it, `python` is the system one and can't find Flask.
 
 ### On your phone (same Wi-Fi)
 
@@ -118,10 +126,21 @@ your computer at http://127.0.0.1:5001, and on your phone once the app is deploy
 
 ## Tests
 
+Playwright needs its browser once, before the first run:
+
 ```bash
-python -m pytest                    # everything (about 1,900 tests, about 4 minutes)
+playwright install chromium
+```
+
+Then:
+
+```bash
+python -m pytest                    # everything (a few minutes)
 python -m pytest tests/test_ui.py   # only the Playwright browser tests
 ```
+
+Your own `.env` doesn't affect the tests, even a production one: `tests/conftest.py` clears
+those settings first.
 
 | File | What it covers |
 |---|---|
@@ -135,12 +154,6 @@ python -m pytest tests/test_ui.py   # only the Playwright browser tests
 
 The browser tests load Tailwind and HTMX from the internet, so they need a connection.
 
-Playwright needs its browser once:
-
-```bash
-playwright install chromium
-```
-
 Every test uses its own temporary database. Tests never touch `instance/grocery.db`, and they
 can't reach the real OpenStreetMap service: `tests/conftest.py` blocks it and offers a
 `fake_overpass` fixture with made-up search results instead.
@@ -152,13 +165,17 @@ The whole app's data is one file: `instance/grocery.db`.
 Backup (safe while the app is running, because it uses SQLite's own backup command):
 
 ```bash
-sqlite3 instance/grocery.db ".backup 'grocery-backup-$(date +%Y-%m-%d).db'"
+mkdir -p backups
+sqlite3 instance/grocery.db ".backup 'backups/grocery-$(date +%Y-%m-%d).db'"
 ```
 
-Restore: stop the app, then:
+`backups/` is in `.gitignore`, so backups never end up in Git.
+
+Restore: stop the app (Ctrl+C), then copy the backup you want over the database, using its
+real date in place of `YYYY-MM-DD`:
 
 ```bash
-cp grocery-backup-YYYY-MM-DD.db instance/grocery.db
+cp backups/grocery-YYYY-MM-DD.db instance/grocery.db
 ```
 
 Keep a copy somewhere other than the computer or server the app runs on. On PythonAnywhere,
@@ -233,7 +250,7 @@ Replace `USERNAME` with your PythonAnywhere username everywhere below.
    without your local database, secrets or virtual environment:
 
    ```bash
-   zip -r grocery-app.zip grocery-app -x "grocery-app/.venv/*" "grocery-app/instance/*" "grocery-app/.env" "grocery-app/screenshots/*" "*/__pycache__/*" "*/.pytest_cache/*"
+   zip -r grocery-app.zip grocery-app -x "grocery-app/.venv/*" "grocery-app/instance/*" "grocery-app/.env" "grocery-app/backups/*" "grocery-app/screenshots/*" "grocery-app/.git/*" "*.db" "*/__pycache__/*" "*/.pytest_cache/*"
    ```
 
    On PythonAnywhere, open the **Files** tab, upload `grocery-app.zip`, then open a **Bash
@@ -310,8 +327,14 @@ sqlite3 instance/grocery.db ".backup 'backups/grocery-$(date +%Y-%m-%d).db'"
 ```
 
 Then download the file from the Files tab (`grocery-app/backups/`) and keep it on your computer.
-To restore: click **Disable** on the Web tab, copy the backup over `instance/grocery.db` (same
-`cp` command as above), then click **Enable** / **Reload**.
+To restore: click **Disable** on the Web tab, then in a Bash console (with the backup's real
+date in place of `YYYY-MM-DD`):
+
+```bash
+cd ~/grocery-app && cp backups/grocery-YYYY-MM-DD.db instance/grocery.db
+```
+
+then click **Enable** / **Reload**.
 
 ## Known limitations
 

@@ -48,6 +48,11 @@
     </nav>
   </div>
   {% endif %}
+  {# Shown by app.js when a tap couldn't reach the server. It lives outside
+     the parts HTMX replaces, so screen readers reliably announce it. #}
+  <p id="connection-message" role="alert" hidden
+     class="toast break-words rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-sm"></p>
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

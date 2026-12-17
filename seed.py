@@ -154,8 +154,14 @@ if __name__ == "__main__":
     from app import create_app
 
     with create_app().app_context():
+        items_before, stores_before = Item.query.count(), Store.query.count()
         seed()
-        print(f"Seeded: {Item.query.count()} items, {Store.query.count()} stores.")
+        items_added = Item.query.count() - items_before
+        stores_added = Store.query.count() - stores_before
+        if items_added or stores_added:
+            print(f"Added {items_added} sample items and {stores_added} sample stores.")
+        else:
+            print("Already seeded: nothing new to add. (Running this again is always safe.)")
         # Opt-in, because these purchases aren't real.
         if "--sample-history" in sys.argv:
             added = seed_sample_history()

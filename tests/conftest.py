@@ -15,6 +15,13 @@ from werkzeug.serving import make_server
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+# A developer's .env (say, APP_ENV=production after following the deploy
+# steps) must not change how the tests run. app.py loads .env when it's
+# imported, but never overwrites a setting that already exists, so set
+# these first. (Tests that need production mode set it themselves.)
+for setting in ("APP_ENV", "APP_PASSWORD", "SECRET_KEY", "FLASK_DEBUG", "HOST", "DATABASE_URL"):
+    os.environ[setting] = ""
+
 import store_finder  # noqa: E402
 from app import create_app  # noqa: E402
 from models import db  # noqa: E402

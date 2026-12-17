@@ -60,7 +60,7 @@
 
           {% if row.trip_status == "needed" %}
             <span class="inline-flex h-11 shrink-0 items-center gap-1 rounded-lg bg-green-50 px-3 text-sm font-medium text-green-800">
-              <span aria-hidden="true">🛒</span> On trip
+              <span aria-hidden="true">🛒</span> On trip<span class="sr-only">: {{ item.display_name }}</span>
             </span>
           {% elif row.trip_status == "bought" %}
             <span class="inline-flex h-11 shrink-0 items-center gap-1 rounded-lg bg-stone-100 px-3 text-sm font-medium text-stone-700">
@@ -73,7 +73,7 @@
               {# A stable id lets HTMX put keyboard focus back after the list refreshes. #}
               <button type="submit" id="running-low-{{ item.id }}"
                       class="h-11 rounded-lg border border-green-700 px-3 text-sm font-semibold text-green-700 hover:bg-green-50">
-                Running low
+                Running low<span class="sr-only"> on {{ item.display_name }}</span>
               </button>
             </form>
           {% endif %}
@@ -95,11 +95,11 @@
                 <label class="block text-sm">
                   <span class="text-stone-600">Name</span>
                   <input name="name" value="{{ editing.name if is_editing else item.display_name }}" required maxlength="100"
-                         class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+                         class="mt-1 block h-11 w-full rounded-lg border border-stone-500 px-3 text-base">
                 </label>
                 <label class="block text-sm">
                   <span class="text-stone-600">Category</span>
-                  <select name="category" class="mt-1 block h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-base">
+                  <select name="category" class="mt-1 block h-11 w-full rounded-lg border border-stone-500 bg-white px-3 text-base">
                     {% for category in categories %}
                       <option value="{{ category }}" {% if category == item.category %}selected{% endif %}>{{ category }}</option>
                     {% endfor %}

@@ -69,9 +69,9 @@ def create_app(test_config=None):
     is_production = os.environ.get("APP_ENV") == "production"
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", ""),
-        SQLALCHEMY_DATABASE_URI=os.environ.get(
-            "DATABASE_URL", "sqlite:///" + os.path.join(app.instance_path, "grocery.db")
-        ),
+        # "or": an empty DATABASE_URL= line means "use the default" too.
+        SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL")
+        or "sqlite:///" + os.path.join(app.instance_path, "grocery.db"),
         # CSRF tokens normally expire after an hour; a long shopping trip
         # shouldn't make the buttons stop working.
         WTF_CSRF_TIME_LIMIT=None,
@@ -635,6 +635,12 @@ def register_error_handlers(app):
     @app.errorhandler(CSRFError)
     def handle_csrf_error(error):
         message = "This page was out of date, so nothing was changed. Please reload and try again."
+        if app.config["IS_PRODUCTION"] and not request.is_secure:
+            # In production the login cookie only travels over HTTPS, so on
+            # a plain http:// address every form fails this way. Reloading
+            # can't fix that; say what will.
+            current_app.logger.warning("Form refused on plain http in production: %s", error.description)
+            message = "This app only works over a secure connection. Open it with https:// instead of http://."
         return friendly_error(message, 400)
 
     @app.errorhandler(404)
@@ -679,7 +685,11 @@ if __name__ == "__main__":
     # so it is only ever on when explicitly asked for, and never in production.
     debug = os.environ.get("FLASK_DEBUG") == "1" and os.environ.get("APP_ENV") != "production"
     host = os.environ.get("HOST", "127.0.0.1")
-    check_host_is_safe(host, os.environ.get("APP_PASSWORD", ""))
+    try:
+        check_host_is_safe(host, os.environ.get("APP_PASSWORD", ""))
+    except RuntimeError as problem:
+        # A plain sentence instead of a long Python traceback.
+        raise SystemExit(f"Not starting: {problem}")
     # 5001, not Flask's usual 5000: macOS uses 5000 for AirPlay.
     port = int(os.environ.get("PORT", "5001"))
     create_app().run(host=host, port=port, debug=debug)

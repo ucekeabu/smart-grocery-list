@@ -27,7 +27,7 @@
   {% endif %}
 
   <div class="mb-4">
-    <div class="flex items-baseline justify-between">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-3">
       <h1 class="text-2xl font-bold">Trip</h1>
       {% if total_count %}
         <p class="text-sm font-medium text-stone-700">{{ done_count }} of {{ total_count }} done</p>
@@ -80,6 +80,9 @@
                 method="post" action="{{ url_for('pages.check_item', trip_item_id=trip_item.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" id="check-{{ trip_item.id }}" class="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left"
+                    {# aria-describedby: screen readers also read the guess hint, which
+                       aria-label would otherwise hide. #}
+                    {% if locations.get(trip_item.id, {}).get('status') == 'estimated' %}aria-describedby="guess-{{ trip_item.id }}"{% endif %}
                     aria-label="Check off {{ trip_item.item.display_name }}">
               <span aria-hidden="true" class="h-7 w-7 shrink-0 rounded-full border-2 border-stone-400"></span>
               <span class="min-w-0">
@@ -87,7 +90,7 @@
                 {% set location = locations.get(trip_item.id) %}
                 {% if location and location.status == 'estimated' %}
                   {# A guess from other stores of this chain: say so clearly. #}
-                  <span class="block text-xs text-amber-800">≈ Guess from other {{ current_store.chain_name or 'stores' }}</span>
+                  <span id="guess-{{ trip_item.id }}" class="block text-xs text-amber-800">≈ Guess from other {{ current_store.chain_name or 'stores' }}</span>
                 {% endif %}
               </span>
             </button>

@@ -257,3 +257,34 @@ def test_manual_search_shows_the_list_instead_of_picking_again(app, client, fake
     listed = client.post("/stores/nearby", data={**where, "auto_pick": "0"}, headers=HX)
     assert listed.headers.get("HX-Redirect") is None  # Change -> Find: let me choose
     assert "Corner Deli" in listed.get_data(as_text=True)
+
+
+# ---------------------------------------------------------------------------
+# Setup and deployment
+# ---------------------------------------------------------------------------
+
+
+def test_production_over_plain_http_says_to_use_https(csrf_app):
+    csrf_app.config["IS_PRODUCTION"] = True
+    client = csrf_app.test_client()
+    response = client.post("/items", data={"name": "Milk", "kind": "staple", "page": "pantry"})
+    assert response.status_code == 400
+    assert "https://" in response.get_data(as_text=True)
+
+    secure = csrf_app.test_client().post("/items", data={"name": "Milk"}, base_url="https://localhost")
+    assert "out of date" in secure.get_data(as_text=True)
+
+
+def test_sharing_without_password_stops_with_a_sentence_not_a_traceback(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "HOST": "0.0.0.0", "APP_PASSWORD": "",
+           "DATABASE_URL": "sqlite:///" + str(tmp_path / "x.db")}
+    result = subprocess.run([sys.executable, "app.py"], cwd=project, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert "Not starting:" in result.stderr
+    assert "Traceback" not in result.stderr

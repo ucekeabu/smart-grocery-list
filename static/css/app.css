@@ -90,6 +90,16 @@ body:has(#suggestions li) .toast {
   transition: opacity 0s 0.3s;
 }
 
+/* While the list is being updated, block taps on it: a second tap would
+   act on rows that are about to change (the old screen). The loading bar
+   gets htmx-request while ANY request runs (see base.html). */
+body:not(.no-add-bar):has(#loading-bar.htmx-request) #page-content button,
+body:not(.no-add-bar):has(#loading-bar.htmx-request) #page-content a {
+  pointer-events: none;
+}
+/* The connection message is hidden until app.js shows it. */
+#connection-message[hidden] { display: none; }
+
 /* While a request is running, dim the button that was tapped. */
 button.htmx-request,
 button[disabled] {
@@ -150,4 +160,12 @@ body:has(.aisle-sheet) .toast {
   border-color: #15803d;
   color: #166534;
   font-weight: 600;
+}
+
+/* When keyboard focus moves to something, the browser scrolls it into
+   view; this keeps it clear of the sticky group header at the top and the
+   add bar + tabs at the bottom, instead of hidden behind them. */
+html {
+  scroll-padding-top: 3rem;
+  scroll-padding-bottom: calc(var(--bottom-stack) + var(--safe-bottom) + 1rem);
 }
