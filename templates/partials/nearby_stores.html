@@ -1,0 +1,73 @@
+{# What goes in the "Near you" box. Exactly one of: a problem getting my
+   location, a failed search, no stores found, or the list of stores. #}
+{% set retry_button %}
+  <button type="button" data-find-nearby
+          class="mt-3 inline-flex h-11 items-center rounded-lg border border-green-700 px-4 text-sm font-semibold text-green-700">
+    Try again
+  </button>
+{% endset %}
+
+{% if problem %}
+  <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-900" role="status">
+    <p><span aria-hidden="true">📍</span>
+      {% if problem == "denied" %}Location is turned off for this app, so I can't find stores near you.
+      {% elif problem == "insecure" %}Your browser only shares location over a secure (https) connection.
+      {% elif problem == "timeout" %}Finding your location took too long.
+      {% elif problem == "unsupported" %}This browser can't share your location.
+      {% else %}Your location isn't available right now.{% endif %}
+      Pick a store above, or add one below.</p>
+    {% if problem != "insecure" and problem != "unsupported" %}{{ retry_button }}{% endif %}
+  </div>
+
+{% elif lookup_error %}
+  <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-900" role="status">
+    <p><span aria-hidden="true">⚠️</span> {{ lookup_error }} Pick a store above, or add one below.</p>
+    {{ retry_button }}
+  </div>
+
+{% elif not nearby %}
+  <div class="rounded-xl border border-dashed border-stone-300 bg-white px-4 py-4 text-sm text-stone-700" role="status">
+    <p><span aria-hidden="true">🔍</span> No grocery stores found within 2 km. Pick one above, or add yours below.</p>
+    {{ retry_button }}
+  </div>
+
+{% else %}
+  <p class="sr-only" role="status">{{ nearby|length }} stores found near you.</p>
+  <ul class="divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+    {% for result in nearby %}
+      <li {% if result.saved_store %}id="nearby-store-{{ result.saved_store.id }}"{% endif %}>
+        {# A store I've used before is chosen by its id; a new one sends the
+           details from the map so the server can save it. #}
+        {% if result.saved_store %}
+          {% set action = url_for('pages.choose_store', store_id=result.saved_store.id) %}
+        {% else %}
+          {% set action = url_for('pages.choose_nearby_store') %}
+        {% endif %}
+        <form hx-post="{{ action }}" hx-disabled-elt="find button" method="post" action="{{ action }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if result.saved_store %}
+            {# Read by the ★ buttons above (see saved_store_list.html). #}
+            <input type="hidden" name="shown_store_id" value="{{ result.saved_store.id }}">
+          {% else %}
+            <input type="hidden" name="osm_id" value="{{ result.osm_id }}">
+            <input type="hidden" name="name" value="{{ result.name }}">
+            <input type="hidden" name="chain_name" value="{{ result.chain_name or '' }}">
+            <input type="hidden" name="address" value="{{ result.address or '' }}">
+            <input type="hidden" name="latitude" value="{{ result.latitude }}">
+            <input type="hidden" name="longitude" value="{{ result.longitude }}">
+          {% endif %}
+          <button type="submit" class="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left">
+            <span class="min-w-0 flex-1">
+              <span class="block break-words font-medium">{{ result.name }}</span>
+              {% if result.address %}<span class="block break-words text-sm text-stone-600">{{ result.address }}</span>{% endif %}
+            </span>
+            <span class="shrink-0 text-sm text-stone-600">{{ result.distance_meters|distance }}</span>
+          </button>
+        </form>
+      </li>
+    {% endfor %}
+  </ul>
+  <p class="mt-2 px-1 text-xs text-stone-500">
+    Store data © <a href="https://www.openstreetmap.org/copyright" class="inline-flex min-h-11 items-center underline" target="_blank" rel="noopener">OpenStreetMap contributors</a>
+  </p>
+{% endif %}

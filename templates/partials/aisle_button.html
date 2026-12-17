@@ -1,0 +1,5 @@
+{# 📍 opens the aisle picker for one item, to set or fix where it is. #}
+<a href="{{ url_for('pages.edit_aisle', trip_item_id=trip_item.id) }}"
+   hx-get="{{ url_for('pages.edit_aisle', trip_item_id=trip_item.id) }}"
+   class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-lg hover:bg-stone-100"
+   aria-label="Set aisle for {{ trip_item.item.display_name }}"><span aria-hidden="true">📍</span></a>

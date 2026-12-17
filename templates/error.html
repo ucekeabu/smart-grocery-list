@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Oops · Grocery List{% endblock %}
+{% block content %}
+  <h1 class="mb-3 text-2xl font-bold">Oops</h1>
+  <p class="mb-6 text-stone-700">{{ message }}</p>
+  <a href="{{ url_for('pages.pantry') }}" class="inline-flex min-h-12 items-center rounded-lg bg-green-700 px-5 font-semibold text-white">Back to Pantry</a>
+{% endblock %}

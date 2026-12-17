@@ -1,0 +1,71 @@
+{# The store picker. Sections in order: Favorites, Recent, Near you, Add a store. #}
+<section id="page-content">
+  {% include "partials/message.html" %}
+  <div class="mb-4 flex items-center gap-2">
+    <a href="{{ url_for('pages.trip') }}" aria-label="Back to Trip"
+       class="-ml-2 inline-flex h-11 w-11 items-center justify-center rounded-lg text-xl text-stone-600 hover:bg-stone-100">←</a>
+    <h1 class="text-2xl font-bold">Choose a store</h1>
+  </div>
+
+  {% include "partials/saved_stores.html" %}
+
+  <h2 class="mb-2 px-1 text-sm font-semibold uppercase tracking-wide text-stone-600">Near you</h2>
+  {# location.js fills this in. data-auto-locate starts straight away when I
+     came here from "Start trip". The button starts hidden: location.js shows
+     it, because without JavaScript it couldn't do anything. #}
+  <div id="nearby" class="mb-6" aria-live="polite"
+       data-url="{{ url_for('pages.nearby_stores') }}"
+       data-auto-locate="{{ '1' if auto_locate else '0' }}">
+    <button type="button" data-find-nearby hidden
+            class="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-green-700 bg-white font-semibold text-green-700 hover:bg-green-50">
+      <span aria-hidden="true">📍</span> Find stores near me
+    </button>
+    <noscript>
+      <p class="rounded-xl border border-stone-200 bg-white px-4 py-4 text-sm text-stone-700">
+        Finding nearby stores needs JavaScript. Pick a store above, or add one below.
+      </p>
+    </noscript>
+  </div>
+  {# Shown by location.js while waiting for the phone's location. #}
+  <template id="locating-message">
+    <p class="rounded-xl border border-stone-200 bg-white px-4 py-4 text-center text-stone-700">
+      <span aria-hidden="true">📍</span> Finding stores near you…
+    </p>
+  </template>
+  {# Shown by location.js if the search request itself fails. #}
+  <template id="search-failed-message">
+    <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-900" role="status">
+      <p><span aria-hidden="true">⚠️</span> The store search isn't available right now. Pick a store above, or add one below.</p>
+      <button type="button" data-find-nearby
+              class="mt-3 inline-flex h-11 items-center rounded-lg border border-green-700 px-4 text-sm font-semibold text-green-700">
+        Try again
+      </button>
+    </div>
+  </template>
+
+  <h2 class="mb-2 px-1 text-sm font-semibold uppercase tracking-wide text-stone-600">Add a store</h2>
+  <form hx-post="{{ url_for('pages.add_manual_store') }}" hx-disabled-elt="find button"
+        method="post" action="{{ url_for('pages.add_manual_store') }}"
+        class="space-y-2 rounded-xl border border-stone-200 bg-white p-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <p class="text-sm text-stone-600">Not on the map? Add it yourself.</p>
+    <label class="block text-sm">
+      <span class="text-stone-700">Store name</span>
+      <input name="name" required maxlength="120" value="{{ manual_form.name if manual_form else '' }}"
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+    </label>
+    <label class="block text-sm">
+      <span class="text-stone-700">Chain <span class="text-stone-500">(optional, e.g. ShopRite)</span></span>
+      <input name="chain_name" maxlength="120" value="{{ manual_form.chain_name if manual_form else '' }}"
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+    </label>
+    <label class="block text-sm">
+      <span class="text-stone-700">Address <span class="text-stone-500">(optional)</span></span>
+      <input name="address" maxlength="255" value="{{ manual_form.address if manual_form else '' }}"
+             class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+    </label>
+    <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
+      Add and shop here
+    </button>
+  </form>
+</section>

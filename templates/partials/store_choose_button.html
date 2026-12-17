@@ -1,0 +1,14 @@
+{# One tap on a saved store = shop there. Expects `store` and `current_store`. #}
+<form class="min-w-0 flex-1" hx-post="{{ url_for('pages.choose_store', store_id=store.id) }}" hx-disabled-elt="find button"
+      method="post" action="{{ url_for('pages.choose_store', store_id=store.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="flex min-h-14 w-full flex-col justify-center px-4 py-2 text-left">
+    <span class="break-words font-medium">
+      {{ store.name }}
+      {% if current_store and current_store.id == store.id %}
+        <span class="ml-1 rounded bg-green-50 px-1.5 py-0.5 text-xs font-semibold text-green-800">✓ Current</span>
+      {% endif %}
+    </span>
+    {% if store.address %}<span class="break-words text-sm text-stone-600">{{ store.address }}</span>{% endif %}
+  </button>
+</form>

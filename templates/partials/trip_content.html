@@ -1,0 +1,154 @@
+{# The whole Trip checklist. HTMX replaces this block after every Trip action. #}
+<section id="page-content">
+  {% include "partials/message.html" %}
+
+  {# Where I'm shopping. One tap to change it. #}
+  {% if current_store %}
+    <a href="{{ url_for('pages.stores') }}"
+       class="mb-3 flex min-h-12 items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-2 hover:bg-stone-50">
+      <span aria-hidden="true" class="text-xl">🏪</span>
+      <span class="min-w-0 flex-1">
+        <span class="block text-xs text-stone-600">Shopping at</span>
+        <span class="block break-words font-semibold">{{ current_store.name }}</span>
+        {% if current_store.address %}<span class="block break-words text-xs text-stone-600">{{ current_store.address }}</span>{% endif %}
+      </span>
+      <span class="shrink-0 text-sm font-semibold text-green-700">Change</span>
+    </a>
+  {% else %}
+    {# A button (it starts something) that opens the store picker, which
+       then looks up my location straight away (locate=1). #}
+    <form method="get" action="{{ url_for('pages.stores') }}" class="mb-3">
+      <input type="hidden" name="locate" value="1">
+      <button type="submit"
+              class="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-green-700 font-semibold text-white hover:bg-green-800">
+        <span aria-hidden="true">📍</span> Start trip: choose store
+      </button>
+    </form>
+  {% endif %}
+
+  <div class="mb-4">
+    <div class="flex items-baseline justify-between">
+      <h1 class="text-2xl font-bold">Trip</h1>
+      {% if total_count %}
+        <p class="text-sm font-medium text-stone-700">{{ done_count }} of {{ total_count }} done</p>
+      {% endif %}
+    </div>
+    {% if total_count %}
+      <div class="mt-2 h-2 overflow-hidden rounded-full bg-stone-200"
+           role="progressbar" aria-label="Trip progress"
+           aria-valuemin="0" aria-valuemax="{{ total_count }}" aria-valuenow="{{ done_count }}"
+           aria-valuetext="{{ done_count }} of {{ total_count }} done">
+        <div class="h-full rounded-full bg-green-700 transition-[width]" style="width: {{ percent_done }}%"></div>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if not to_buy and not bought %}
+    <div class="rounded-xl border border-dashed border-stone-300 bg-white px-6 py-10 text-center">
+      <p aria-hidden="true" class="mb-2 text-4xl">🛒</p>
+      <p class="font-medium">Your trip is empty.</p>
+      <p class="mt-1 text-sm text-stone-600">Tap “Running low” in Pantry, or add an item in the bar below.</p>
+      <a href="{{ url_for('pages.pantry') }}"
+         class="mt-4 inline-flex h-11 items-center rounded-lg border border-green-700 px-4 text-sm font-semibold text-green-700">
+        Go to Pantry
+      </a>
+    </div>
+  {% elif not to_buy %}
+    <p class="mb-6 rounded-xl border border-green-200 bg-green-50 px-4 py-4 text-center font-medium text-green-800">
+      <span aria-hidden="true">🎉</span> Everything's in the cart. Tap Finish trip when you're done.
+    </p>
+  {% endif %}
+
+  {# One group per aisle or section (with a store chosen) or per category
+     (without one). Headers stick to the top while scrolling, so I always
+     know which part of the store a row belongs to. #}
+  {% for group_label, trip_items in to_buy_groups %}
+    {# "by category" = nothing in this group has a known spot in this store yet. #}
+    {% set group = namespace(by_category=locations|length > 0) %}
+    {% for trip_item in trip_items %}
+      {% if locations.get(trip_item.id, {}).get('status') != 'category' %}{% set group.by_category = false %}{% endif %}
+    {% endfor %}
+    {% set placed_by_category = group.by_category %}
+    <h2 class="sticky top-0 z-10 bg-stone-50/95 px-1 pt-2 pb-1.5 text-sm font-semibold uppercase tracking-wide text-stone-600 backdrop-blur">
+      {{ group_label }} <span class="font-normal normal-case">· {{ trip_items|length }}{% if placed_by_category %} · by category{% endif %}</span>
+    </h2>
+    <ul class="mb-3 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+      {% for trip_item in trip_items %}
+        <li class="flex items-center gap-2 pr-2">
+          <form class="min-w-0 flex-1" hx-post="{{ url_for('pages.check_item', trip_item_id=trip_item.id) }}"
+                hx-disabled-elt="find button"
+                method="post" action="{{ url_for('pages.check_item', trip_item_id=trip_item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" id="check-{{ trip_item.id }}" class="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left"
+                    aria-label="Check off {{ trip_item.item.display_name }}">
+              <span aria-hidden="true" class="h-7 w-7 shrink-0 rounded-full border-2 border-stone-400"></span>
+              <span class="min-w-0">
+                <span class="block break-words font-medium">{{ trip_item.item.display_name }}</span>
+                {% set location = locations.get(trip_item.id) %}
+                {% if location and location.status == 'estimated' %}
+                  {# A guess from other stores of this chain: say so clearly. #}
+                  <span class="block text-xs text-amber-800">≈ Guess from other {{ current_store.chain_name or 'stores' }}</span>
+                {% endif %}
+              </span>
+            </button>
+          </form>
+          {% if current_store %}
+            {% include "partials/aisle_button.html" %}
+          {% endif %}
+          <form hx-post="{{ url_for('pages.remove_trip_item', trip_item_id=trip_item.id) }}"
+                hx-disabled-elt="find button"
+                method="post" action="{{ url_for('pages.remove_trip_item', trip_item_id=trip_item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="h-11 w-11 rounded-lg text-stone-500 hover:bg-stone-100"
+                    aria-label="Remove {{ trip_item.item.display_name }} from trip">✕</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
+
+  {% if bought %}
+    <h2 class="sticky top-0 z-10 bg-stone-50/95 px-1 pt-2 pb-1.5 text-sm font-semibold uppercase tracking-wide text-stone-600 backdrop-blur">In the cart</h2>
+    <ul class="mb-6 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+      {% for trip_item in bought %}
+        <li class="flex items-center gap-3 py-1 pl-4 pr-2">
+          <span aria-hidden="true" class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-green-700 text-sm text-white">✓</span>
+          <span class="min-w-0 flex-1 break-words text-stone-500 line-through">
+            <span class="sr-only">Bought: </span>{{ trip_item.item.display_name }}
+          </span>
+          {% if trip_item.purchase and trip_item.purchase.store_id %}
+            {% include "partials/aisle_button.html" %}
+          {% endif %}
+          <form hx-post="{{ url_for('pages.undo_item', trip_item_id=trip_item.id) }}"
+                hx-disabled-elt="find button"
+                method="post" action="{{ url_for('pages.undo_item', trip_item_id=trip_item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" id="undo-{{ trip_item.id }}" class="h-11 rounded-lg px-3 text-sm font-medium text-green-700 hover:bg-green-50"
+                    aria-label="Undo {{ trip_item.item.display_name }}">Undo</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% if trip and (to_buy or bought) %}
+    <form hx-post="{{ url_for('pages.finish_trip', trip_id=trip.id) }}" hx-disabled-elt="find button"
+          method="post" action="{{ url_for('pages.finish_trip', trip_id=trip.id) }}"
+          class="rounded-xl border border-stone-200 bg-white p-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if to_buy %}
+        <label class="mb-3 flex min-h-11 items-center gap-3 text-sm">
+          <input type="checkbox" name="carry_over" value="1" checked class="h-5 w-5 accent-green-700">
+          Carry {{ to_buy|length }} unchecked item{{ 's' if to_buy|length != 1 }} to my next trip
+        </label>
+      {% endif %}
+      <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
+        Finish trip
+      </button>
+    </form>
+  {% endif %}
+
+  {% if aisle_picker %}
+    {% include "partials/aisle_picker.html" %}
+  {% endif %}
+</section>

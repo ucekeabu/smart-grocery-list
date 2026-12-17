@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  {# viewport-fit=cover lets us pad around the iPhone notch / home bar ourselves. #}
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fafaf9">
+  <title>{% block title %}Grocery List{% endblock %}</title>
+  {# Exact versions + integrity hashes: the browser refuses the file if the
+     CDN ever serves something different from what we tested. #}
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5/dist/index.global.js"
+          integrity="sha384-t+qLIxS5zM/KF99/doWY+dxTsavdvgayaZt8A9ntLsUjEkiXzYl5M3Ij8zVFPL9j"
+          crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"
+          integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"
+          crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+{# hx-headers: every HTMX request sends the CSRF token, so no form can forget it.
+   hx-indicator: while any request is running, the thin bar at the top shows. #}
+<body class="bg-stone-50 text-stone-900 antialiased overflow-x-hidden {{ 'no-add-bar' if hide_add_bar }}"
+      hx-headers='{"X-CSRFToken": "{{ csrf_token() }}"}'
+      hx-indicator="#loading-bar">
+  {# Decorative only (aria-hidden): buttons already show they're busy. #}
+  <div id="loading-bar" class="loading-bar" aria-hidden="true"></div>
+
+  <main class="page-main mx-auto max-w-xl px-4 pt-5">
+    {% block content %}{% endblock %}
+  </main>
+
+  {# Everything fixed to the bottom lives in one stack, so pieces can never
+     overlap each other: [add bar] then [tabs], with the phone's safe area below. #}
+  {% if not hide_nav %}
+  <div class="safe-sides safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-stone-200 bg-white">
+    {% if active_tab and not hide_add_bar %}
+      {% include "partials/add_bar.html" %}
+    {% endif %}
+    <nav class="mx-auto flex max-w-xl px-4" aria-label="Main">
+      {% for tab, label, icon in [("pantry", "Pantry", "🏠"), ("trip", "Trip", "🛒")] %}
+        <a href="{{ url_for('pages.' ~ tab) }}"
+           class="my-1 flex h-13 flex-1 flex-col items-center justify-center rounded-xl text-sm
+                  {{ 'bg-green-50 font-bold text-green-800' if active_tab == tab else 'font-medium text-stone-600' }}"
+           {% if active_tab == tab %}aria-current="page"{% endif %}>
+          <span aria-hidden="true" class="text-xl leading-none">{{ icon }}</span>
+          <span>{{ label }}</span>
+        </a>
+      {% endfor %}
+    </nav>
+  </div>
+  {% endif %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

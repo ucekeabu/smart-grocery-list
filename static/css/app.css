@@ -1,0 +1,153 @@
+/*
+  Small custom CSS that Tailwind classes can't express neatly.
+
+  The bottom stack (add bar + tabs) has a fixed height, so the page can
+  leave exactly that much room for it. It's in rem (like Tailwind's sizes),
+  so it still fits if someone sets a bigger default font size:
+    add bar: 0.5 + 3 (input) + 0.5 + 2.75 (toggle) + 0.5 = 7.25rem
+    tabs:    0.25 + 3.25 + 0.25                          = 3.75rem
+*/
+:root {
+  --bottom-stack: 11rem;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* Room for a toast (up to ~3 lines) so it never covers the last row. */
+  --toast-room: 6rem;
+  /* The tabs alone: 0.25 + 3.25 + 0.25 (see above). */
+  --tabs-height: 3.75rem;
+  /* Aisle picker: its scrolling part is at most this tall ... */
+  --picker-body-height: 50vh;
+  /* ... plus at most this much for its title (2 lines) and Skip. */
+  --picker-head-height: 6rem;
+}
+/* Pages without the add bar (the store picker) only have the tabs at the
+   bottom, so toasts sit just above the tabs instead of floating mid-screen. */
+body.no-add-bar {
+  --bottom-stack: var(--tabs-height);
+}
+
+/* Keep the bottom bar clear of the iPhone home indicator, and of the
+   rounded corners / notch when the phone is sideways. */
+.safe-bottom {
+  padding-bottom: var(--safe-bottom);
+}
+.safe-sides {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Room under the content so the add bar, tabs and toast never cover the
+   last item: you can always scroll everything into view above them. */
+.page-main {
+  padding-bottom: calc(var(--bottom-stack) + var(--safe-bottom) + var(--toast-room));
+}
+/* An open Pantry edit panel hangs below its row; on the last rows it needs
+   extra room to scroll above the add bar. (:has = "contains") */
+body:has(details[open]) .page-main {
+  padding-bottom: calc(var(--bottom-stack) + var(--safe-bottom) + var(--toast-room) + 18rem);
+}
+
+/* Toasts float just above the add bar, wherever the page is scrolled.
+   pointer-events: none lets taps go through to the list underneath. */
+.toast {
+  position: fixed;
+  left: max(1rem, env(safe-area-inset-left, 0px));
+  right: max(1rem, env(safe-area-inset-right, 0px));
+  bottom: calc(var(--bottom-stack) + var(--safe-bottom) + 0.5rem);
+  max-width: 34rem;
+  margin: 0 auto;
+  z-index: 40;
+  pointer-events: none;
+}
+.toast-success {
+  animation: toast-fade-out 0.4s ease-in 3.5s forwards;
+}
+@keyframes toast-fade-out {
+  to { opacity: 0; visibility: hidden; }
+}
+/* While suggestions are showing, they sit where the toast would be.
+   The toast moves to the top of the screen so both stay readable.
+   (:has = "the page contains") */
+body:has(#suggestions li) .toast {
+  top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  bottom: auto;
+}
+
+/* Thin loading bar at the very top while HTMX is talking to the server.
+   It only appears after 300ms, so quick actions don't flicker. */
+.loading-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 100%;
+  background: #15803d; /* green-700, the accent colour */
+  opacity: 0;
+  z-index: 50;
+  pointer-events: none;
+}
+.loading-bar.htmx-request {
+  opacity: 1;
+  transition: opacity 0s 0.3s;
+}
+
+/* While a request is running, dim the button that was tapped. */
+button.htmx-request,
+button[disabled] {
+  opacity: 0.5;
+}
+
+/* Chrome lays out the hidden contents of a closed <details> (the Pantry
+   "Edit" panel) in a squeezed box, which shows up as sideways overflow.
+   Removing them from the layout until it's opened avoids that. */
+details:not([open]) > :not(summary) {
+  display: none;
+}
+
+/* People who ask their phone for less motion get no fading. */
+@media (prefers-reduced-motion: reduce) {
+  .toast-success { animation-duration: 0s; }
+}
+
+/* ---- Aisle picker (Stage 4) ----
+   A panel fixed above the tabs, covering the add bar while it's open, so
+   every choice is within thumb reach. The list gets extra room at the
+   bottom so its last rows can still scroll above the panel. */
+.aisle-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--tabs-height) + var(--safe-bottom));
+  z-index: 40;
+}
+.aisle-sheet-body {
+  max-height: var(--picker-body-height);
+}
+/* Enough room below the list for the whole panel and the tabs, so even the
+   Finish button can be scrolled clear of the panel. */
+body:has(.aisle-sheet) .page-main {
+  padding-bottom: calc(var(--picker-body-height) + var(--picker-head-height)
+                       + var(--tabs-height) + var(--safe-bottom) + 1rem);
+}
+/* Messages move to the top while the panel is open, so neither hides the other. */
+body:has(.aisle-sheet) .toast {
+  top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+  bottom: auto;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem; /* 44px tap target */
+  padding: 0 0.875rem;
+  border: 1px solid #d6d3d1;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  background: #fff;
+}
+.chip:hover {
+  background: #fafaf9;
+}
+.chip-strong {
+  border-color: #15803d;
+  color: #166534;
+  font-weight: 600;
+}

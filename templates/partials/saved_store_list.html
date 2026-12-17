@@ -1,0 +1,18 @@
+{# One Favorites or Recent list. Expects `stores` and `current_store`. #}
+<ul class="mb-6 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+  {% for store in stores %}
+    <li class="flex items-center gap-1 pr-2">
+      {% include "partials/store_choose_button.html" %}
+      {# hx-include sends the ids of saved stores shown under "Near you". #}
+      <form hx-post="{{ url_for('pages.favorite_store', store_id=store.id) }}" hx-disabled-elt="find button"
+            hx-include="#nearby input[name=shown_store_id]"
+            method="post" action="{{ url_for('pages.favorite_store', store_id=store.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" id="favorite-{{ store.id }}"
+                class="h-11 w-11 rounded-lg text-xl hover:bg-stone-100 {{ 'text-amber-500' if store.is_favorite else 'text-stone-400' }}"
+                aria-label="{{ 'Remove ' ~ store.name ~ ' from favorites' if store.is_favorite else 'Add ' ~ store.name ~ ' to favorites' }}"
+                aria-pressed="{{ 'true' if store.is_favorite else 'false' }}">{{ '★' if store.is_favorite else '☆' }}</button>
+      </form>
+    </li>
+  {% endfor %}
+</ul>

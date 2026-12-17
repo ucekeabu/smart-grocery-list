@@ -1,0 +1,7 @@
+# What the app needs to run.
+Flask==3.1.3
+Flask-SQLAlchemy==3.1.1
+SQLAlchemy==2.1.10
+Flask-WTF==1.3.0          # CSRF protection
+python-dotenv==1.2.4      # Reads settings from .env
+requests==2.34.2          # Store search (OpenStreetMap Overpass API)

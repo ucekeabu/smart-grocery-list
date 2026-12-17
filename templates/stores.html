@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Choose a store · Grocery List{% endblock %}
+{% block content %}
+  {% include "partials/stores_content.html" %}
+{% endblock %}
+{% block scripts %}
+  {# The only page that asks for location, so the only page with this script. #}
+  <script src="{{ url_for('static', filename='js/location.js') }}" defer></script>
+{% endblock %}

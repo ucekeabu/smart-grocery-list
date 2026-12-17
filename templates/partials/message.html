@@ -1,0 +1,21 @@
+{# Feedback after an action, shown as a toast just above the add bar so it
+   is visible wherever I've scrolled. role="status"/"alert" makes screen
+   readers announce it. Success toasts fade out by themselves (see app.css);
+   errors stay until the next action.
+
+   Messages can arrive two ways: as `message`/`error` (HTMX responses) or
+   flashed (after a redirect or a reload). A namespace is used because a
+   plain variable set inside a Jinja loop is forgotten when the loop ends. #}
+{% set feedback = namespace(message=message, error=error) %}
+{% for category, text in get_flashed_messages(with_categories=true) %}
+  {% if category == "error" %}{% set feedback.error = text %}{% else %}{% set feedback.message = text %}{% endif %}
+{% endfor %}
+{% if feedback.error %}
+  <p role="alert" class="toast break-words rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-sm">
+    <span aria-hidden="true">⚠️</span> {{ feedback.error }}
+  </p>
+{% elif feedback.message %}
+  <p role="status" class="toast toast-success break-words rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 shadow-sm">
+    <span aria-hidden="true">✓</span> {{ feedback.message }}
+  </p>
+{% endif %}

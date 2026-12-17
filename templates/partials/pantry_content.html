@@ -1,0 +1,132 @@
+{# The whole Pantry list. HTMX replaces this block after every Pantry action. #}
+<section id="page-content">
+  {% include "partials/message.html" %}
+  <div class="mb-4 flex items-baseline justify-between">
+    <h1 class="text-2xl font-bold">Pantry</h1>
+    {% if pantry_rows %}
+      <p class="text-sm text-stone-600">{{ pantry_rows|length }} staple{{ 's' if pantry_rows|length != 1 }}</p>
+    {% endif %}
+  </div>
+
+  {# Smart nudges: staples it's been a while since buying. Estimates only,
+     so the wording says "probably". Hidden when there's nothing to suggest. #}
+  {% if restock_suggestions %}
+    <section aria-labelledby="restock-title" class="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-3">
+      <h2 id="restock-title" class="mb-1 flex items-center gap-2 font-semibold text-amber-950">
+        <span aria-hidden="true">⏰</span> Probably running low?
+      </h2>
+      <p class="mb-2 text-sm text-amber-900">Based on how often you usually buy these.</p>
+      <ul class="divide-y divide-amber-200">
+        {% for suggestion in restock_suggestions %}
+          {% set item = suggestion.item %}
+          <li class="flex items-center gap-2 py-1">
+            <div class="min-w-0 flex-1 py-1">
+              <p class="break-words font-medium">{{ item.display_name }}</p>
+              <p class="text-sm text-amber-900">
+                Usually every {{ suggestion.usual_days }} day{{ 's' if suggestion.usual_days != 1 }}
+                · last bought {{ suggestion.days_since_last }} day{{ 's' if suggestion.days_since_last != 1 }} ago
+              </p>
+            </div>
+            <form hx-post="{{ url_for('pages.running_low', item_id=item.id) }}" hx-disabled-elt="find button"
+                  method="post" action="{{ url_for('pages.running_low', item_id=item.id) }}" class="shrink-0">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" id="restock-{{ item.id }}" aria-label="Add {{ item.display_name }} to trip"
+                      class="h-11 rounded-lg bg-green-700 px-3 text-sm font-semibold text-white hover:bg-green-800">
+                <span aria-hidden="true">+</span> Add to trip
+              </button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if not pantry_rows %}
+    <div class="rounded-xl border border-dashed border-stone-300 bg-white px-6 py-10 text-center">
+      <p aria-hidden="true" class="mb-2 text-4xl">🏠</p>
+      <p class="font-medium">No staples yet.</p>
+      <p class="mt-1 text-sm text-stone-600">Type the things you buy regularly in the bar below.</p>
+    </div>
+  {% else %}
+    <ul class="divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+      {% for row in pantry_rows %}
+        {% set item = row.item %}
+        {# relative: the edit panel below is positioned against this row. #}
+        <li class="relative flex items-center gap-1 py-1 pl-4 pr-2">
+          <div class="min-w-0 flex-1 py-2">
+            <p class="break-words font-medium">{{ item.display_name }}</p>
+            <p class="text-sm text-stone-600">{{ item.category }}</p>
+          </div>
+
+          {% if row.trip_status == "needed" %}
+            <span class="inline-flex h-11 shrink-0 items-center gap-1 rounded-lg bg-green-50 px-3 text-sm font-medium text-green-800">
+              <span aria-hidden="true">🛒</span> On trip
+            </span>
+          {% elif row.trip_status == "bought" %}
+            <span class="inline-flex h-11 shrink-0 items-center gap-1 rounded-lg bg-stone-100 px-3 text-sm font-medium text-stone-700">
+              <span aria-hidden="true">✓</span> Bought
+            </span>
+          {% else %}
+            <form hx-post="{{ url_for('pages.running_low', item_id=item.id) }}" hx-disabled-elt="find button"
+                  method="post" action="{{ url_for('pages.running_low', item_id=item.id) }}" class="shrink-0">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              {# A stable id lets HTMX put keyboard focus back after the list refreshes. #}
+              <button type="submit" id="running-low-{{ item.id }}"
+                      class="h-11 rounded-lg border border-green-700 px-3 text-sm font-semibold text-green-700 hover:bg-green-50">
+                Running low
+              </button>
+            </form>
+          {% endif %}
+
+          {# <details> shows/hides the edit panel without JavaScript. The panel
+             floats over the rows below it instead of making this row taller.
+             Sharing one name means opening one panel closes any other.
+             After a failed save it re-opens with what I typed. #}
+          {% set is_editing = editing and editing.id == item.id %}
+          <details name="edit-staple" class="shrink-0" {% if is_editing %}open{% endif %}>
+            <summary class="flex h-11 min-w-11 cursor-pointer list-none items-center justify-center gap-1 rounded-lg px-2 text-sm text-stone-600 hover:bg-stone-100 [&::-webkit-details-marker]:hidden"
+                     aria-label="Edit {{ item.display_name }}">
+              <span aria-hidden="true">✎</span> Edit
+            </summary>
+            <div class="absolute inset-x-2 top-full z-20 -mt-1 space-y-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
+              <form hx-post="{{ url_for('pages.edit_item', item_id=item.id) }}" hx-disabled-elt="find button"
+                    method="post" action="{{ url_for('pages.edit_item', item_id=item.id) }}" class="space-y-2">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="block text-sm">
+                  <span class="text-stone-600">Name</span>
+                  <input name="name" value="{{ editing.name if is_editing else item.display_name }}" required maxlength="100"
+                         class="mt-1 block h-11 w-full rounded-lg border border-stone-300 px-3 text-base">
+                </label>
+                <label class="block text-sm">
+                  <span class="text-stone-600">Category</span>
+                  <select name="category" class="mt-1 block h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-base">
+                    {% for category in categories %}
+                      <option value="{{ category }}" {% if category == item.category %}selected{% endif %}>{{ category }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <button type="submit" class="h-11 w-full rounded-lg bg-green-700 font-semibold text-white">Save</button>
+              </form>
+              <form hx-post="{{ url_for('pages.remove_item', item_id=item.id) }}" hx-disabled-elt="find button"
+                    method="post" action="{{ url_for('pages.remove_item', item_id=item.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="h-11 w-full rounded-lg border border-stone-300 text-sm font-medium text-red-700">
+                  Remove from pantry
+                </button>
+              </form>
+            </div>
+          </details>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% if login_enabled %}
+    {# Only shown when the app has a password (APP_PASSWORD is set). #}
+    <form method="post" action="{{ url_for('pages.logout') }}" class="mt-8 text-center">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="h-11 rounded-lg px-4 text-sm font-medium text-stone-600 hover:bg-stone-100">
+        Log out
+      </button>
+    </form>
+  {% endif %}
+</section>

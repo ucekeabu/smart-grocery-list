@@ -1,0 +1,59 @@
+{# The add bar, fixed at the bottom for one-handed use.
+
+   It sits OUTSIDE the list that HTMX replaces, so after adding an item the
+   keyboard stays open, the Staple/Just-this-once choice is remembered, and
+   if there was an error the typed text is still there to fix.
+
+   The server answers a successful add with the event "item-added"; only
+   then do we clear the text box and put the cursor back for the next item.
+   (The same answer also empties the suggestion list; see app.py.)
+   Escape closes the suggestions. These two small handlers are the app's
+   only hand-written JavaScript.
+
+   hx-sync "this:replace": submitting the form cancels a suggestion lookup
+   that is still loading, instead of being blocked by it.
+
+   hx-disinherit stops the text box from inheriting hx-disabled-elt: that
+   setting is meant for submitting the form, not for fetching suggestions. #}
+<form id="add-form" class="relative mx-auto max-w-xl px-4 pt-2 pb-2"
+      hx-post="{{ url_for('pages.add_item') }}" hx-disabled-elt="find button[type=submit]"
+      hx-disinherit="hx-disabled-elt" hx-sync="this:replace"
+      hx-on:item-added="const box = this.querySelector('#new-item-name'); box.value = ''; box.focus()"
+      method="post" action="{{ url_for('pages.add_item') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="page" value="{{ active_tab }}">
+
+  {# Autocomplete suggestions pop up above the bar. #}
+  <div id="suggestions" class="absolute inset-x-4 bottom-full mb-2"></div>
+
+  <div class="flex gap-2">
+    <label for="new-item-name" class="sr-only">Item name</label>
+    <input id="new-item-name" name="name" type="text" required maxlength="100"
+           autocomplete="off" autocapitalize="sentences" enterkeyhint="done"
+           placeholder="Add an item…"
+           hx-get="{{ url_for('pages.suggest_items') }}"
+           hx-trigger="input changed delay:150ms"
+           hx-target="#suggestions" hx-swap="innerHTML"
+           {# abort: if I press Add while suggestions are still loading, that
+              lookup is cancelled, so old suggestions can't pop back up.
+              hx-indicator: keep the top loading bar still while I type. #}
+           hx-sync="closest form:abort" hx-indicator="#suggestions"
+           hx-on:keydown="if (event.key === 'Escape') document.getElementById('suggestions').innerHTML = ''"
+           aria-controls="suggestions"
+           class="h-12 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 text-base
+                  focus:border-green-700 focus:outline-none focus:ring-2 focus:ring-green-700/30">
+    <button type="submit"
+            class="h-12 rounded-lg bg-green-700 px-5 font-semibold text-white hover:bg-green-800">
+      Add
+    </button>
+  </div>
+  <fieldset class="mt-2 flex gap-2 text-sm">
+    <legend class="sr-only">Item type</legend>
+    <label class="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border border-stone-200 has-[:checked]:border-green-700 has-[:checked]:bg-green-50 has-[:checked]:font-semibold has-[:checked]:text-green-800">
+      <input type="radio" name="kind" value="staple" class="accent-green-700" checked> Staple
+    </label>
+    <label class="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border border-stone-200 has-[:checked]:border-green-700 has-[:checked]:bg-green-50 has-[:checked]:font-semibold has-[:checked]:text-green-800">
+      <input type="radio" name="kind" value="once" class="accent-green-700"> Just this once
+    </label>
+  </fieldset>
+</form>

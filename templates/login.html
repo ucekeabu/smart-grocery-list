@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Log in · Grocery List{% endblock %}
+{% block content %}
+  <div class="pt-10">
+    <p aria-hidden="true" class="mb-2 text-4xl">🛒</p>
+    <h1 class="mb-1 text-2xl font-bold">Grocery List</h1>
+    <p class="mb-6 text-stone-600">Enter the app password to continue.</p>
+
+    {% if error %}
+      <p role="alert" class="mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+        <span aria-hidden="true">⚠️</span> {{ error }}
+      </p>
+    {% endif %}
+
+    {# A plain form, no HTMX: logging in loads a whole new page anyway. #}
+    <form method="post" action="{{ url_for('pages.login') }}" class="space-y-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ next_page }}">
+      <label class="block">
+        <span class="text-sm font-medium text-stone-700">Password</span>
+        {# autocomplete lets the phone's password manager fill it in. #}
+        <input type="password" name="password" required autofocus autocomplete="current-password"
+               class="mt-1 block h-12 w-full rounded-lg border border-stone-300 bg-white px-3 text-base">
+      </label>
+      <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
+        Log in
+      </button>
+    </form>
+  </div>
+{% endblock %}

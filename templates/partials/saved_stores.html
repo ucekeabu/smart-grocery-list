@@ -1,0 +1,21 @@
+{# Favorites and Recent: stores I've already used. Refreshed on its own when
+   I star or un-star a store. #}
+{# After starring: stores that just moved up here leave the "Near you" list
+   (hx-swap-oob="delete" removes the element with that id from the page). #}
+{% for store_id in remove_from_nearby or [] %}
+  <div id="nearby-store-{{ store_id }}" hx-swap-oob="delete"></div>
+{% endfor %}
+<div id="saved-stores">
+  {# After starring a store, only this part is refreshed, so its message comes with it. #}
+  {% if favorite_message %}
+    {% with message=favorite_message, error=None %}{% include "partials/message.html" %}{% endwith %}
+  {% endif %}
+  {% if favorites %}
+    <h2 class="mb-2 px-1 text-sm font-semibold uppercase tracking-wide text-stone-600">Favorites</h2>
+    {% with stores=favorites %}{% include "partials/saved_store_list.html" %}{% endwith %}
+  {% endif %}
+  {% if recent %}
+    <h2 class="mb-2 px-1 text-sm font-semibold uppercase tracking-wide text-stone-600">Recent</h2>
+    {% with stores=recent %}{% include "partials/saved_store_list.html" %}{% endwith %}
+  {% endif %}
+</div>

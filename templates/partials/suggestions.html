@@ -1,0 +1,23 @@
+{# Autocomplete results. Tapping one adds that item straight away, using the
+   form's current Staple/Just-this-once choice (htmx sends the enclosing
+   form's fields; hx-vals swaps in the suggested name). #}
+{% if suggestions %}
+  <ul class="overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg" aria-label="Suggestions">
+    {% for row in suggestions %}
+      <li class="border-b border-stone-100 last:border-b-0">
+        <button type="button" hx-post="{{ url_for('pages.add_item') }}"
+                hx-vals='{{ {"name": row.item.display_name} | tojson }}'
+                hx-disabled-elt="this"
+                class="flex min-h-12 w-full items-center justify-between gap-3 px-4 text-left hover:bg-stone-50">
+          <span class="min-w-0 break-words font-medium">{{ row.item.display_name }}</span>
+          <span class="shrink-0 text-xs text-stone-600">
+            {% if row.trip_status == "needed" %}🛒 On trip
+            {% elif row.trip_status == "bought" %}✓ Bought
+            {% elif row.item.is_staple %}Staple
+            {% else %}Used before{% endif %}
+          </span>
+        </button>
+      </li>
+    {% endfor %}
+  </ul>
+{% endif %}
