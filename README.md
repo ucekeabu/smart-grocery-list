@@ -82,7 +82,7 @@ app.py          Flask routes (thin: read request → call services → render)
 models.py       Database tables
 services.py     All the rules (adding, checking off, finishing trips, choosing stores...)
 store_finder.py Talking to OpenStreetMap: search, distances, duplicates, cache
-seed.py         Sample data (safe to run more than once)
+seed.py         Optional made-up sample data for trying the app (safe to run more than once)
 templates/      Jinja pages; templates/partials/ are the pieces HTMX swaps in
 static/css/     Small custom CSS (Tailwind itself comes from a CDN)
 route_order.py  Adaptive walking route (pure Python; see ALGORITHMS.md)
@@ -118,7 +118,14 @@ On Windows, activate with `.venv\Scripts\activate` and copy with `copy .env.exam
 The database file is created automatically at `instance/grocery.db` the first time the app
 starts. It is always created next to `app.py`, whatever folder you start the app from.
 
-Load the sample data (10 staples, 3 fictional stores). Running it again adds nothing new:
+**The app starts empty**, ready for your own staples and stores. There is nothing else to set
+up: skip the rest of this section if you're using the app for real.
+
+### Sample data (optional, only for trying the app out)
+
+To look around with made-up data, load 10 sample staples and 3 fictional stores. Running it
+again adds nothing new. Don't do this on the database you use for real shopping, because
+the sample items and stores would mix with yours:
 
 ```bash
 python seed.py
@@ -319,14 +326,15 @@ Replace `USERNAME` with your PythonAnywhere username everywhere below.
    Set `SECRET_KEY=` to the copied value, `APP_ENV=production`, and `APP_PASSWORD=` to a password
    of at least 12 characters in single quotes, without `#` or `$` (a few random words is easy to
    type on a phone: `APP_PASSWORD='maple kettle sunrise'`). Save with Ctrl+O, Enter, Ctrl+X. Then
-   make the file readable only by you, and create the database (add `--sample-history` only if you
-   want the demo):
+   make the file readable only by you:
 
    ```bash
    chmod 600 .env
    source ~/grocery-app/.venv/bin/activate   # needed again in every new console
-   python seed.py
    ```
+
+   Don't run `seed.py` here: the app creates its empty database by itself the first time it
+   starts, and `seed.py` would only add made-up sample items and stores to your real list.
 
 4. **Create the web app.** Web tab → **Add a new web app** → Next → **Manual configuration** (not
    the "Flask" option, which makes its own sample app) → the same Python version as step 2.
