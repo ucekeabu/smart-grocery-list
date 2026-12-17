@@ -1896,3 +1896,8 @@ def make_staple(item_id):
     item.is_staple = True
     db.session.commit()
     return f"{item.display_name} is now in your pantry."
+
+
+def all_item_names():
+    """Every item name, A-Z, for the receipt review screen's suggestions."""
+    return sorted((item.display_name for item in Item.query.all()), key=str.casefold)

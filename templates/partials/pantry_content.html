@@ -7,6 +7,10 @@
       <p class="text-sm text-stone-600">{{ pantry_rows|length }} staple{{ 's' if pantry_rows|length != 1 }}</p>
     {% endif %}
   </div>
+  <a href="{{ url_for('pages.receipts') }}"
+     class="mb-4 flex min-h-11 items-center gap-2 rounded-xl border border-stone-200 bg-white px-4 text-sm font-semibold text-green-800 hover:bg-stone-50">
+    <span aria-hidden="true">🧾</span> Scan a receipt · most bought
+  </a>
 
   {# Smart nudges: staples it's been a while since buying. Estimates only,
      so the wording says "probably". Hidden when there's nothing to suggest. #}
@@ -16,6 +20,16 @@
         <span aria-hidden="true">⏰</span> Probably running low?
       </h2>
       <p class="mb-2 text-sm text-amber-900">Based on how often you usually buy these.</p>
+      {# Optional, off by default: start each new trip with these already on it. #}
+      <form hx-post="{{ url_for('pages.auto_add_setting') }}" hx-trigger="change"
+            method="post" action="{{ url_for('pages.auto_add_setting') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="mb-1 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-amber-950">
+          <input type="checkbox" name="auto_add" value="1" class="h-5 w-5 accent-green-700" {% if auto_add_due %}checked{% endif %}>
+          Add these to each new trip automatically
+        </label>
+        <noscript><button type="submit" class="h-11 rounded-lg border px-3 text-sm">Save</button></noscript>
+      </form>
       <ul class="divide-y divide-amber-200">
         {% for suggestion in restock_suggestions %}
           {% set item = suggestion.item %}

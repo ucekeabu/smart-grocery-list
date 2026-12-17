@@ -96,6 +96,7 @@ def clean_product_text(text):
     """The product part of a line: no price, codes or quantities."""
     text = PRICE_AT_END.sub("", text)
     text = re.sub(r"\b\d{5,}\b", " ", text)          # item codes / barcodes
+    text = re.sub(r"(\s+[FNTXB])+\s*$", "", text)   # tax flags printed before the price
     text = re.sub(r"^\s*\d+\s*(@|x)\s*", " ", text, flags=re.IGNORECASE)  # "2 @", "3 x"
     text = re.sub(r"\s+", " ", text).strip(" -*#:")
     return text[:MAX_LINE_LENGTH]

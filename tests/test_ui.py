@@ -3147,3 +3147,76 @@ def test_s5_all_screens_overflow_tap_targets_safe_area(geo_page, fake_overpass, 
     assert_panel_docked_above_tabs(page, f"{size} aisle picker")
     shot5(page, f"screens-{size}-{w}-aisle-picker")
     assert not problems, f"{size}: tap targets under {MIN_TAP}x{MIN_TAP}: {problems}"
+
+
+# ---------------------------------------------------------------------------
+# Stage 6: receipt scanning with the real in-browser reader (Tesseract.js)
+# ---------------------------------------------------------------------------
+
+# A MADE-UP receipt, drawn as an image the way a phone photo of a clean
+# receipt looks (black monospace text on white). Real crumpled receipts
+# read worse; this checks the whole path works, not recognition quality.
+SAMPLE_RECEIPT_LINES = [
+    "FRESH MARKET #212",
+    "MILK 2% GAL            3.49",
+    "BANANAS                1.29",
+    "LG EGGS 12CT           3.29",
+    "TOTAL                  8.07",
+    "VISA                   8.07",
+]
+
+
+def receipt_photo(browser, tmp_path, date_line):
+    context = browser.new_context(viewport={"width": 600, "height": 500})
+    drawing = context.new_page()
+    text = "\n".join(SAMPLE_RECEIPT_LINES + [date_line])
+    drawing.set_content(
+        "<pre style='font: 28px/1.5 monospace; margin: 30px; color: #000; background: #fff'>"
+        + text + "</pre>")
+    path = tmp_path / "receipt.png"
+    drawing.screenshot(path=str(path), full_page=True)
+    context.close()
+    return path
+
+
+def test_s6_scan_receipt_photo_review_and_save(page, browser, tmp_path):
+    from datetime import date
+    page.goto("/pantry")
+    add_item(page, "Milk")
+    add_item(page, "Eggs")
+
+    page.get_by_role("link", name=re.compile("Scan a receipt")).click()
+    expect(page.get_by_role("heading", name="Scan a receipt")).to_be_visible()
+    # The scan button appears once Tesseract.js has loaded from the CDN.
+    expect(page.locator("#receipt-scanner")).to_be_visible(timeout=30_000)
+
+    today = date.today()
+    page.locator("#receipt-photo").set_input_files(str(receipt_photo(browser, tmp_path, f"{today:%m/%d/%Y}")))
+    # First run downloads the reading engine (~7 MB), so allow time.
+    expect(page.locator("#receipt-status")).to_contain_text("Done", timeout=120_000)
+    text = page.locator("#receipt-text").input_value()
+    assert "MILK" in text and "EGGS" in text
+    os.makedirs(SHOTS, exist_ok=True)
+    page.screenshot(path=os.path.join(SHOTS, "stage6-receipt-read.png"), full_page=True)
+
+    page.get_by_role("button", name="Review").click()
+    expect(page.get_by_role("heading", name="Check your receipt")).to_be_visible()
+    names = [field.input_value() for field in page.locator("input[name^=name_]").all()]
+    assert "Milk" in names and "Eggs" in names
+    assert not any("TOTAL" in name.upper() or "VISA" in name.upper() for name in names)
+    page.screenshot(path=os.path.join(SHOTS, "stage6-receipt-review.png"), full_page=True)
+
+    page.get_by_role("button", name="Save purchases").click()
+    expect(page.locator("[role=status]").first).to_contain_text("Saved 3 purchases")
+    expect(page.get_by_role("heading", name="Scan a receipt")).to_be_visible()
+
+
+def test_s6_receipt_page_works_without_the_scanner(page):
+    """If Tesseract.js can't load (offline), typing the receipt still works."""
+    page.route("**/tesseract.min.js", lambda route: route.abort())
+    page.goto("/receipts")
+    expect(page.locator("#receipt-scanner")).to_be_hidden()
+    page.locator("#receipt-text").fill("MILK 3.49\nTOTAL 3.49")
+    page.get_by_role("button", name="Review").click()
+    expect(page.locator("input[name=name_0]")).to_have_value("Milk")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

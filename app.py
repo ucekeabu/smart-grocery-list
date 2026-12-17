@@ -318,6 +318,7 @@ def pantry_context():
         "pantry_rows": services.get_pantry_rows(),
         "restock_suggestions": services.get_restock_suggestions(),
         "categories": services.CATEGORIES,
+        "auto_add_due": services.setting_is_on(services.AUTO_ADD_DUE),
     }
 
 
@@ -561,6 +562,79 @@ def remove_item(item_id):
 @pages.post("/items/<int:item_id>/restore")
 def restore_item(item_id):
     return show_page("pantry", message=services.restore_staple(item_id))
+
+
+@pages.post("/settings/auto-add")
+def auto_add_setting():
+    turned_on = request.form.get("auto_add") == "1"
+    services.set_setting(services.AUTO_ADD_DUE, turned_on)
+    message = ("New trips will start with what's probably running low." if turned_on
+               else "New trips will start empty.")
+    return show_page("pantry", message=message)
+
+
+# ---------------------------------------------------------------------------
+# Receipts (Stage 6)
+# ---------------------------------------------------------------------------
+
+
+def receipts_page(**values):
+    """The receipt page: scan or paste, review, and "Most bought"."""
+    return render_template(
+        "receipts.html", active_tab="pantry", hide_add_bar=True,
+        most_bought=services.most_bought(), stores=services.Store.query.order_by(services.Store.name).all(),
+        current_store=services.get_current_store(), pantry_names=services.all_item_names(), **values,
+    )
+
+
+@pages.get("/receipts")
+def receipts():
+    return receipts_page()
+
+
+@pages.post("/receipts/review")
+def review_receipt():
+    review = services.review_receipt(request.form.get("receipt_text"))
+    if not review["rows"]:
+        return receipts_page(error="No product lines found. Try a sharper photo, or type the items in the box.",
+                             receipt_text=request.form.get("receipt_text", "")[:services.MAX_RECEIPT_TEXT])
+    return receipts_page(review=review)
+
+
+def rows_from_review_form(form):
+    """The review screen's rows, numbered 0, 1, 2... in the form."""
+    rows = []
+    for index in range(services.MAX_RECEIPT_LINES):
+        if f"raw_{index}" not in form:
+            break
+        rows.append({
+            "raw": form.get(f"raw_{index}"),
+            "name": form.get(f"name_{index}"),
+            "detail": form.get(f"detail_{index}"),
+            "include": form.get(f"include_{index}") == "1",
+        })
+    return rows
+
+
+@pages.post("/receipts/save")
+def save_receipt():
+    form = request.form
+    rows = rows_from_review_form(form)
+    try:
+        message = services.save_receipt(rows, form.get("purchased_on"), form.get("store_id", type=int))
+    except services.GroceryError as problem:
+        # Show the review again with everything I typed, so nothing is lost.
+        review = {"purchased_on": form.get("purchased_on", ""), "date_found": True,
+                  "rows": [{**row, "matched": True} for row in rows]}
+        return receipts_page(review=review, error=str(problem), chosen_store_id=form.get("store_id", type=int))
+    flash(message, "success")
+    return redirect(url_for("pages.receipts"))
+
+
+@pages.post("/items/<int:item_id>/make-staple")
+def make_staple(item_id):
+    flash(services.make_staple(item_id), "success")
+    return redirect(url_for("pages.receipts"))
 
 
 @pages.post("/items/<int:item_id>/not-yet")

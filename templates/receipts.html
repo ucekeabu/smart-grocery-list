@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Receipts · Grocery List{% endblock %}
+{% block content %}
+<section id="page-content">
+  {% include "partials/message.html" %}
+  <a href="{{ url_for('pages.pantry') }}" class="mb-2 inline-flex min-h-11 items-center text-sm font-semibold text-green-700">← Pantry</a>
+
+  {% if review %}
+    {# Step 2: check every line before anything is saved. #}
+    <h1 class="mb-1 text-2xl font-bold">Check your receipt</h1>
+    <p class="mb-4 text-sm text-stone-600">
+      Fix any product name, untick lines to leave out, then save. Use the general name
+      (“Milk”), and put the brand or size under it if you like.
+    </p>
+    <form method="post" action="{{ url_for('pages.save_receipt') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-4 grid gap-3 sm:grid-cols-2">
+        <label class="block text-sm">
+          <span class="text-stone-700">Date on the receipt</span>
+          <input type="date" name="purchased_on" required value="{{ review.purchased_on }}"
+                 class="mt-1 block h-11 w-full rounded-lg border border-stone-500 bg-white px-3 text-base">
+          {% if not review.date_found %}
+            <span class="mt-1 block text-xs text-amber-800">No date found on the receipt: today is filled in. Change it if needed.</span>
+          {% endif %}
+        </label>
+        <label class="block text-sm">
+          <span class="text-stone-700">Store</span>
+          {% set selected_store_id = chosen_store_id or (current_store.id if current_store else None) %}
+          <select name="store_id" class="mt-1 block h-11 w-full rounded-lg border border-stone-500 bg-white px-3 text-base">
+            <option value="">Not sure</option>
+            {% for store in stores %}
+              <option value="{{ store.id }}" {% if store.id == selected_store_id %}selected{% endif %}>
+                {{ store.name }}{% if store.address %} · {{ store.address }}{% endif %}
+              </option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+
+      <datalist id="pantry-names">
+        {% for name in pantry_names %}<option value="{{ name }}">{% endfor %}
+      </datalist>
+      <ul class="mb-4 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+        {% for row in review.rows %}
+          <li class="flex gap-3 px-3 py-3">
+            <input type="hidden" name="raw_{{ loop.index0 }}" value="{{ row.raw }}">
+            <label class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center">
+              <input type="checkbox" name="include_{{ loop.index0 }}" value="1"
+                     {% if row.include is not defined or row.include %}checked{% endif %}
+                     class="h-5 w-5 accent-green-700" aria-label="Save {{ row.raw }}">
+            </label>
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <p class="break-words font-mono text-xs text-stone-600">{{ row.raw }}</p>
+              <label class="block">
+                <span class="sr-only">Product for {{ row.raw }}</span>
+                <input name="name_{{ loop.index0 }}" value="{{ row.name }}" maxlength="100" list="pantry-names"
+                       autocomplete="off" placeholder="Product, e.g. Milk"
+                       class="block h-11 w-full rounded-lg border border-stone-500 bg-white px-3 text-base">
+              </label>
+              {% if not row.matched %}
+                <p class="text-xs text-amber-800">New: not in your list yet. Check the name.</p>
+              {% endif %}
+              <label class="block">
+                <span class="sr-only">Brand or size for {{ row.raw }} (optional)</span>
+                <input name="detail_{{ loop.index0 }}" value="{{ row.detail or '' }}" maxlength="100"
+                       autocomplete="off" placeholder="Brand or size (optional)"
+                       class="block h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-sm">
+              </label>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      <div class="flex gap-2">
+        <a href="{{ url_for('pages.receipts') }}"
+           class="inline-flex h-12 flex-1 items-center justify-center rounded-lg border border-stone-500 font-semibold text-stone-700">Cancel</a>
+        <button type="submit" class="h-12 flex-[2] rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
+          Save purchases
+        </button>
+      </div>
+    </form>
+
+  {% else %}
+    {# Step 1: read the receipt. The photo is read ON THE PHONE by
+       static/js/receipt.js and never uploaded; only the text is sent, and
+       only when I tap Review. #}
+    <h1 class="mb-1 text-2xl font-bold">Scan a receipt</h1>
+    <p class="mb-4 text-sm text-stone-600">
+      Adds what you bought to your history, so “Probably running low?” gets better.
+      The photo stays on your phone; only the text is used.
+    </p>
+
+    <div id="receipt-scanner" hidden class="mb-4">
+      <label class="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-green-700 font-semibold text-white hover:bg-green-800">
+        <span aria-hidden="true">📷</span> Take or choose a photo
+        <input id="receipt-photo" type="file" accept="image/*" capture="environment" class="sr-only">
+      </label>
+      <p id="receipt-status" role="status" class="mt-2 text-sm text-stone-700"></p>
+    </div>
+
+    <form method="post" action="{{ url_for('pages.review_receipt') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="receipt-text" class="mb-1 block text-sm text-stone-700">Receipt text (you can also type or paste it)</label>
+      <textarea id="receipt-text" name="receipt_text" rows="8" maxlength="20000"
+                class="block w-full rounded-lg border border-stone-500 bg-white p-3 font-mono text-sm"
+                placeholder="MILK 2% GAL      3.49&#10;BANANAS          1.29">{{ receipt_text or '' }}</textarea>
+      <button type="submit" class="mt-3 h-12 w-full rounded-lg border-2 border-green-700 font-semibold text-green-800 hover:bg-green-50">
+        Review
+      </button>
+    </form>
+
+    {% if most_bought %}
+      <h2 class="mt-8 mb-2 text-lg font-semibold">Your most bought</h2>
+      <p class="mb-2 text-sm text-stone-600">Days you bought each, in the last 4 months (trips and receipts).</p>
+      <ul class="divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+        {% for row in most_bought %}
+          <li class="flex min-h-14 items-center gap-2 py-1 pl-4 pr-2">
+            <span class="min-w-0 flex-1 break-words font-medium">{{ row.item.display_name }}</span>
+            <span class="shrink-0 text-sm text-stone-600">{{ row.days }} days</span>
+            {% if not row.is_staple %}
+              <form method="post" action="{{ url_for('pages.make_staple', item_id=row.item.id) }}" class="shrink-0">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" aria-label="Add {{ row.item.display_name }} to pantry"
+                        class="h-11 rounded-lg border border-green-700 px-3 text-sm font-semibold text-green-700 hover:bg-green-50">
+                  + Pantry
+                </button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+  {% if not review %}
+    {# Tesseract.js reads text from images inside the browser. Pinned to an
+       exact version; the integrity hash makes the browser refuse a changed
+       file. It loads its worker and reading engine itself (exact versions
+       set in receipt.js), which can't carry a hash. #}
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"
+            integrity="sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM"
+            crossorigin="anonymous" defer></script>
+    <script src="{{ url_for('static', filename='js/receipt.js') }}" defer></script>
+  {% endif %}
+{% endblock %}
