@@ -14,6 +14,16 @@
   <p role="alert" class="toast break-words rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-sm">
     <span aria-hidden="true">⚠️</span> {{ feedback.error }}
   </p>
+{% elif feedback.message and undo_url %}
+  {# After removing or finishing something: the message stays (no fading)
+     with an Undo button, instead of asking "Are you sure?" first. #}
+  <div role="status" class="toast toast-with-undo flex items-center gap-3 rounded-lg border border-green-200 bg-green-50 py-1 pl-4 pr-1 text-sm text-green-800 shadow-sm">
+    <p class="min-w-0 flex-1 break-words"><span aria-hidden="true">✓</span> {{ feedback.message }}</p>
+    <form hx-post="{{ undo_url }}" hx-disabled-elt="find button" method="post" action="{{ undo_url }}" class="shrink-0">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" id="undo-last-action" class="h-11 rounded-lg px-4 font-semibold text-green-800 underline hover:bg-green-100">Undo</button>
+    </form>
+  </div>
 {% elif feedback.message %}
   <p role="status" class="toast toast-success break-words rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 shadow-sm">
     <span aria-hidden="true">✓</span> {{ feedback.message }}

@@ -717,44 +717,67 @@ def shop(app):
     return store, ids
 
 
+# Corrected after the MVP scope change: these tests used to check the Stage 4
+# rule (finishing a trip saved an averaged position per section in
+# SectionOrder). That rule was replaced, as approved, by learning the order
+# from PAIRS of places in past trips (route_order.py), because the average
+# let small trips distort the whole store. Each test still checks the same
+# behaviour, now through what the new method learns from:
+# services.past_routes_at (one list of places per finished trip) and the
+# resulting walking order.
+FRONT, BACK_WALL, DELI = ("section", "front"), ("section", "back wall"), ("section", "deli")
+
+
+def routes_of(store):
+    db.session.expire_all()
+    return services.past_routes_at(store.id)
+
+
 class TestLearnWalkingOrder:
     def test_positions_from_check_off_order(self, shop):
         store, ids = shop
-        check(ids["Bananas"], 1)   # Front = 0
+        check(ids["Bananas"], 1)   # Front
         check(ids["Rice"], 2)      # aisle 7
-        check(ids["Milk"], 3)      # Back wall = 7.5
-        check(ids["Ham"], 4)       # Deli = 8.0
+        check(ids["Milk"], 3)      # Back wall
+        check(ids["Ham"], 4)       # Deli
         finish()
-        assert order_of(store) == {"Front": (0.0, 1), "Back wall": (7.5, 1), "Deli": (8.0, 1)}
+        assert routes_of(store) == [[FRONT, ("aisle", 7), BACK_WALL, DELI]]
 
     def test_order_is_check_off_time_not_list_order(self, shop):
         store, ids = shop
         check(ids["Ham"], 1)
         check(ids["Bananas"], 2)
         finish()
-        assert order_of(store) == {"Deli": (0.0, 1), "Front": (0.5, 1)}
+        assert routes_of(store) == [[DELI, FRONT]]
 
     def test_averaged_over_trips(self, shop):
+        """Two trips disagree about Back wall vs aisle 7: the newer one wins
+        a tie (newer trips count a little more)."""
         store, ids = shop
         check(ids["Rice"], 1)
-        check(ids["Milk"], 2)      # Back wall = 7.5
+        check(ids["Milk"], 2)      # aisle 7, then Back wall
         finish(10)
         shop_at(store, 11)
         services.add_item("Milk", as_staple=False, add_to_trip=True)
+        services.add_item("Rice", as_staple=False, add_to_trip=True)
         trip = services.get_active_trip()
-        check(trip.trip_items[0].id, 12)  # Back wall first this time = 0
+        by_name = {ti.item.display_name: ti.id for ti in trip.trip_items}
+        check(by_name["Milk"], 12)  # Back wall first this time
+        check(by_name["Rice"], 13)
         finish(20)
-        position, observations = order_of(store)["Back wall"]
-        assert observations == 2
-        assert position == pytest.approx(3.75)
+        assert routes_of(store) == [[("aisle", 7), BACK_WALL], [BACK_WALL, ("aisle", 7)]]
+        route = services.walking_route(store)
+        assert route.index(BACK_WALL) < route.index(("aisle", 7))
 
     def test_only_first_visit_to_a_section_counts(self, shop):
         store, ids = shop
-        check(ids["Milk"], 1)      # Back wall = 0
-        check(ids["Bananas"], 2)   # Front = 0.5
-        check(ids["Eggs"], 3)      # Back wall again: ignored
+        check(ids["Milk"], 1)      # Back wall
+        check(ids["Bananas"], 2)   # Front
+        check(ids["Eggs"], 3)      # Back wall again: ignored by the route learner
         finish()
-        assert order_of(store) == {"Back wall": (0.0, 1), "Front": (0.5, 1)}
+        assert routes_of(store) == [[BACK_WALL, FRONT, BACK_WALL]]
+        route = services.walking_route(store)
+        assert route.index(BACK_WALL) < route.index(FRONT)
 
     def test_undone_check_offs_are_ignored(self, shop):
         store, ids = shop
@@ -765,15 +788,15 @@ class TestLearnWalkingOrder:
         services.undo_check_off(ids["Ham"])
         check(ids["Ham"], 4)                       # re-checked later
         finish()
-        assert order_of(store) == {"Back wall": (0.0, 1), "Deli": (0.5, 1)}
+        assert routes_of(store) == [[BACK_WALL, DELI]]
 
     def test_skipped_items_are_ignored(self, shop):
         store, ids = shop
-        check(ids["Bananas"], 1)   # Front = 0
+        check(ids["Bananas"], 1)   # Front
         check(ids["Widget"], 2)    # no location: not an observation
-        check(ids["Milk"], 3)      # Back wall = 0.5 (right after Front)
+        check(ids["Milk"], 3)      # Back wall
         finish()
-        assert order_of(store) == {"Front": (0.0, 1), "Back wall": (0.5, 1)}
+        assert routes_of(store) == [[FRONT, BACK_WALL]]
 
     def test_estimates_are_not_observations(self, app):
         maple = make_store("FreshWay Maple", "FreshWay")
@@ -798,14 +821,14 @@ class TestLearnWalkingOrder:
         place(second, ids["Milk"], section="Dairy wall")
         place(second, ids["Bananas"], section="Entrance")
         place(second, ids["Ham"], section="Butcher")
-        check(ids["Bananas"], 1)   # at the first store: Front = 0
+        check(ids["Bananas"], 1)   # at the first store: Front
         check(ids["Rice"], 2)      # at the first store: aisle 7
         shop_at(second, 3)
-        check(ids["Milk"], 4)      # at the second store: Dairy wall = 0
-        check(ids["Ham"], 5)       # at the second store: Butcher = 0.5
+        check(ids["Milk"], 4)      # at the second store: Dairy wall
+        check(ids["Ham"], 5)       # at the second store: Butcher
         finish()
-        assert order_of(store) == {"Front": (0.0, 1)}
-        assert order_of(second) == {"Dairy wall": (0.0, 1), "Butcher": (0.5, 1)}
+        assert routes_of(store) == [[FRONT, ("aisle", 7)]]
+        assert routes_of(second) == [[("section", "dairy wall"), ("section", "butcher")]]
 
     def test_purchases_without_store_learn_nothing(self, app):
         store = make_store("Store")
@@ -823,7 +846,7 @@ class TestLearnWalkingOrder:
         services.finish_trip(trip_id, now=at(10))
         message = services.finish_trip(trip_id, now=at(11))
         assert "already finished" in message
-        assert order_of(store) == {"Front": (0.0, 1)}
+        assert routes_of(store) == [[FRONT]]
 
     def test_finish_route_twice_learns_once(self, shop, client, htmx_headers):
         store, ids = shop
@@ -831,7 +854,7 @@ class TestLearnWalkingOrder:
         trip_id = services.get_active_trip().id
         client.post(f"/trips/{trip_id}/finish", headers=htmx_headers)
         client.post(f"/trips/{trip_id}/finish", headers=htmx_headers)
-        assert order_of(store) == {"Front": (0.0, 1)}
+        assert routes_of(store) == [[FRONT]]
 
     def test_empty_and_unchecked_trips(self, shop):
         store, ids = shop

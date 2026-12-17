@@ -56,4 +56,11 @@
       <input type="radio" name="kind" value="once" class="accent-green-700"> Just this once
     </label>
   </fieldset>
+  {% if active_tab == "pantry" %}
+    {# Off by default: Pantry is for saving staples. Tick it to also put
+       the new staple on the shopping list. (One-offs always go there.) #}
+    <label class="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-stone-700">
+      <input type="checkbox" name="also_trip" value="1" class="h-5 w-5 accent-green-700"> Add to trip too
+    </label>
+  {% endif %}
 </form>

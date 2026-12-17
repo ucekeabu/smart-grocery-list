@@ -288,3 +288,138 @@ def test_sharing_without_password_stops_with_a_sentence_not_a_traceback(tmp_path
     assert result.returncode != 0
     assert "Not starting:" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Walking order: small trips must not drag a section to the front
+# ---------------------------------------------------------------------------
+
+
+def _shop_once(store, names, start):
+    """One finished trip at `store`, checking `names` off in that order."""
+    trip = services.get_or_create_active_trip()
+    trip.store_id = store.id
+    db.session.commit()
+    for name in names:
+        services.add_item(name, as_staple=True, add_to_trip=True)
+    by_name = {ti.item.display_name: ti.id for ti in services.get_active_trip().trip_items}
+    for minute, name in enumerate(names):
+        services.check_off(by_name[name], now=start + timedelta(minutes=minute))
+    services.finish_trip(services.get_active_trip().id, carry_over_unchecked=False,
+                         now=start + timedelta(hours=1))
+
+
+def test_small_trips_do_not_move_bakery_to_the_front(app):
+    """Swarm finding: with the Stage 4 running average, a few trips that only
+    went Bakery -> Dairy pulled Bakery ahead of Produce for good."""
+    store = Store(name="Corner Garden")
+    db.session.add(store); db.session.commit()
+    sections = {"Apples": "Produce", "Milk": "Dairy", "Bread": "Bakery", "Gum": "Checkout"}
+    for name, section in sections.items():
+        item, _ = services.add_item(name, as_staple=True, add_to_trip=False)
+        services.set_item_location(store.id, item.id, section_label=section)
+
+    start = utc_now() - timedelta(days=60)
+    for week in range(4):
+        _shop_once(store, ["Apples", "Milk", "Bread", "Gum"], start + timedelta(days=7 * week))
+    for week in range(4, 7):
+        _shop_once(store, ["Bread", "Milk"], start + timedelta(days=7 * week))
+
+    route = [label for kind, label in services.walking_route(store)]
+    assert route[0] == "produce"
+    assert route[-1] == "checkout"
+    assert route.index("bakery") < route.index("dairy")  # what the small trips did say
+
+
+# ---------------------------------------------------------------------------
+# Approved behaviour changes: Add to trip too, Undo, Finish, Not yet
+# ---------------------------------------------------------------------------
+
+
+def test_add_to_trip_too_from_pantry(app, client):
+    client.post("/items", data={"name": "Milk", "kind": "staple", "page": "pantry"}, headers=HX)
+    assert TripItem.query.count() == 0  # unchanged default: Pantry only saves
+    client.post("/items", data={"name": "Eggs", "kind": "staple", "page": "pantry", "also_trip": "1"},
+                headers=HX)
+    eggs = services.find_item_by_name("Eggs")
+    assert eggs.is_staple
+    assert [ti.item.display_name for ti in services.get_active_trip().trip_items] == ["Eggs"]
+
+
+def test_pantry_shows_add_to_trip_too_but_trip_does_not(app, client):
+    assert "Add to trip too" in client.get("/pantry").get_data(as_text=True)
+    assert "Add to trip too" not in client.get("/trip").get_data(as_text=True)
+
+
+def test_undo_remove_from_trip(app, client):
+    trip, ids = make_trip("Rice")
+    html = client.post(f"/trip-items/{ids['Rice']}/remove", headers=HX).get_data(as_text=True)
+    assert "Undo" in html
+    rice = services.find_item_by_name("Rice")
+    client.post(f"/items/{rice.id}/put-back", headers=HX)
+    assert [ti.item.display_name for ti in services.get_active_trip().trip_items] == ["Rice"]
+
+
+def test_undo_remove_from_pantry(app, client):
+    milk, _ = services.add_item("Milk", as_staple=True, add_to_trip=False)
+    html = client.post(f"/items/{milk.id}/remove", headers=HX).get_data(as_text=True)
+    assert "Undo" in html
+    client.post(f"/items/{milk.id}/restore", headers=HX)
+    db.session.expire_all()
+    assert services.find_item_by_name("Milk").is_staple
+
+
+def test_undo_finish_reopens_trip_and_takes_back_carried_items(app, client):
+    trip, ids = make_trip("Apples", "Bread")
+    services.check_off(ids["Apples"])
+    html = client.post(f"/trips/{trip.id}/finish", data={"carry_over": "1"}, headers=HX).get_data(as_text=True)
+    assert "Undo" in html
+    services.add_item("Cheese", as_staple=False, add_to_trip=True)  # added to the new trip since
+
+    client.post(f"/trips/{trip.id}/reopen", headers=HX)
+    db.session.expire_all()
+    active = services.get_active_trip()
+    assert active.id == trip.id
+    names = sorted((ti.item.display_name, ti.is_checked) for ti in active.trip_items)
+    assert names == [("Apples", True), ("Bread", False), ("Cheese", False)]
+    assert Trip.query.count() == 1
+    assert PurchaseHistory.query.count() == 1
+
+
+def test_undo_finish_refused_after_shopping_on_the_new_trip(app):
+    trip, ids = make_trip("Apples", "Bread")
+    services.finish_trip(trip.id, carry_over_unchecked=True)
+    new_bread = services.get_active_trip().trip_items[0]
+    services.check_off(new_bread.id)
+    with pytest.raises(services.GroceryError, match="stays finished"):
+        services.reopen_trip(trip.id)
+
+
+def test_undo_finish_refused_later(app):
+    trip, ids = make_trip("Apples")
+    services.finish_trip(trip.id)
+    with pytest.raises(services.GroceryError, match="a while ago"):
+        services.reopen_trip(trip.id, now=utc_now() + timedelta(hours=1))
+
+
+def test_finish_is_next_to_the_all_done_banner(app, client):
+    trip, ids = make_trip("Apples")
+    services.check_off(ids["Apples"])
+    html = client.get("/trip").get_data(as_text=True)
+    assert html.count('id="finish-trip"') == 1
+    assert html.index("Everything's in the cart") < html.index('id="finish-trip"') < html.index("In the cart</h2>")
+
+
+def test_not_yet_hides_a_suggestion_for_half_its_rhythm(app, client):
+    milk, _ = services.add_item("Milk", as_staple=True, add_to_trip=False)
+    today = utc_now().date()
+    for days_ago in (30, 23, 16, 9):
+        db.session.add(PurchaseHistory(item_id=milk.id, purchased_at=utc_now() - timedelta(days=days_ago)))
+    db.session.commit()
+    assert [row["item"].display_name for row in services.get_restock_suggestions(today)] == ["Milk"]
+
+    html = client.post(f"/items/{milk.id}/not-yet", headers=HX).get_data(as_text=True)
+    assert "again in 4 days" in html  # weekly -> half of 7, rounded
+    assert services.get_restock_suggestions(today) == []
+    assert services.get_restock_suggestions(today + timedelta(days=3)) == []
+    assert [row["item"].display_name for row in services.get_restock_suggestions(today + timedelta(days=4))] == ["Milk"]

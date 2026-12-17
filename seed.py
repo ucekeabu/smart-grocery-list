@@ -96,7 +96,7 @@ def set_mapping_if_missing(store, item, aisle_number=None, section_label=None):
 def set_walking_order_if_missing(store, section_label, position):
     # Ignoring case, so a learned "front" isn't joined by a second "Front".
     if find_section_order(store.id, section_label) is None:
-        # Steps of 0.5, the same scale learning uses (see learn_walking_order).
+        # A starting guess for the walking order (see services.walking_route).
         db.session.add(SectionOrder(store_id=store.id, section_label=section_label,
                                     walking_position=position * 0.5, observations=3))
 

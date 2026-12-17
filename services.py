@@ -11,10 +11,13 @@ transaction, so related changes either all happen or none do.
 import re
 import unicodedata
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy.exc import IntegrityError
 
+import receipts
+import restock
+import route_order
 import store_finder
 from text_cleaning import tidy_text
 
@@ -22,7 +25,12 @@ from models import (
     TRIP_ACTIVE,
     TRIP_COMPLETED,
     AisleMapping,
+    AppSetting,
+    ReceiptAlias,
+    ReceiptImport,
+    ReceiptLine,
     Item,
+    NudgeSnooze,
     PurchaseHistory,
     SectionOrder,
     Store,
@@ -189,6 +197,12 @@ def get_or_create_active_trip():
         trip = Trip(status=TRIP_ACTIVE, started_at=utc_now())
         db.session.add(trip)
         db.session.flush()  # Gives the trip an id we can use right away.
+        if setting_is_on(AUTO_ADD_DUE):
+            # Opted in on Pantry: start every new trip with what's probably
+            # running low. Off unless I turn it on.
+            for suggestion in get_restock_suggestions():
+                db.session.add(TripItem(trip_id=trip.id, item_id=suggestion["item"].id, added_at=utc_now()))
+            db.session.flush()
     return trip
 
 
@@ -256,14 +270,15 @@ def _put_item_on_trip(item):
 # ---------------------------------------------------------------------------
 
 
-def should_add_to_trip(page, as_staple):
+def should_add_to_trip(page, as_staple, also_to_trip=False):
     """Decide whether a newly typed item goes on the shopping list.
 
     - From Trip: always (that's why I'm typing it there).
-    - From Pantry: only one-off items, because a one-off item has no
-      other place to live. Staples typed in Pantry just get saved.
+    - From Pantry: one-off items, because a one-off item has no other
+      place to live. Staples typed in Pantry just get saved, unless I
+      ticked "Add to trip too" (also_to_trip).
     """
-    return page == "trip" or not as_staple
+    return page == "trip" or not as_staple or also_to_trip
 
 
 def add_item(raw_name, as_staple, add_to_trip):
@@ -351,6 +366,25 @@ def remove_staple(item_id):
     item.is_staple = False
     db.session.commit()
     return item
+
+
+def restore_staple(item_id):
+    """Undo "Remove from pantry": make the item a staple again."""
+    item = get_item(item_id)
+    item.is_staple = True
+    db.session.commit()
+    return f"{item.display_name} is back in your pantry."
+
+
+def put_back_on_trip(item_id):
+    """Undo "Remove from trip": put the item back on the active trip."""
+    item = get_item(item_id)
+
+    def put_on_trip():
+        with saving_changes(TRY_AGAIN_MESSAGE):
+            return _put_item_on_trip(item)
+
+    return retry_once_if_conflict(put_on_trip)
 
 
 # ---------------------------------------------------------------------------
@@ -506,11 +540,6 @@ def finish_trip(trip_id, carry_over_unchecked=True, now=None):
     carried_count = 0
     try:
         with saving_changes("That trip was already finished."):
-            # Learn the walking order first. It's in the same transaction,
-            # so if the guarded write below finds the trip already finished,
-            # this is undone too: a trip is never learned twice.
-            learn_walking_order(trip)
-
             # Guarded write (see "Two phones can tap..." above): mark
             # it finished ONLY IF it's still active. If another tap finished
             # it a moment ago, that changes 0 rows and nothing else happens,
@@ -551,6 +580,57 @@ def finish_trip(trip_id, carry_over_unchecked=True, now=None):
 # ---------------------------------------------------------------------------
 # Data for the screens
 # ---------------------------------------------------------------------------
+
+
+# "Undo" after Finish trip only works for a short while: after that, the
+# old trip may have been followed by real shopping, and reopening it
+# would be more confusing than helpful.
+REOPEN_TRIP_WITHIN = timedelta(minutes=15)
+
+
+def reopen_trip(trip_id, now=None):
+    """Undo "Finish trip": make it the active trip again. Returns a message.
+
+    Items carried over to the new trip go back to where they were, and
+    anything added to the new trip since joins the old one. Refused once
+    something on the new trip was checked off, or after REOPEN_TRIP_WITHIN.
+    Purchases are never touched: they were real either way.
+    """
+    now = now or utc_now()
+    trip = get_row(Trip, trip_id)
+    if trip is None or trip.status != TRIP_COMPLETED or trip.completed_at is None:
+        raise GroceryError("That trip can't be reopened.")
+    if now - trip.completed_at > REOPEN_TRIP_WITHIN:
+        raise GroceryError("That trip was finished a while ago, so it stays finished.")
+    new_trip = get_active_trip()
+    if new_trip is not None and any(trip_item.is_checked for trip_item in new_trip.trip_items):
+        raise GroceryError("You've already checked things off on your new trip, so the old one stays finished.")
+
+    with saving_changes(TRY_AGAIN_MESSAGE):
+        if new_trip is not None:
+            items_on_old_trip = {trip_item.item_id for trip_item in trip.trip_items}
+            for trip_item in list(new_trip.trip_items):
+                if trip_item.item_id in items_on_old_trip:
+                    db.session.delete(trip_item)    # a carried-over copy
+                else:
+                    trip_item.trip_id = trip.id     # added since: keep it
+            if trip.store_id is None:
+                trip.store_id = new_trip.store_id
+            db.session.flush()
+            # Forget the new trip's list as loaded above: deleting a trip
+            # also deletes its items, and the moved ones aren't its any more.
+            db.session.expire(new_trip, ["trip_items"])
+            # Only one trip can be active, so the new one goes first.
+            db.session.delete(new_trip)
+            db.session.flush()
+        reopened = (
+            Trip.query.filter_by(id=trip.id, status=TRIP_COMPLETED)
+            .update({"status": TRIP_ACTIVE, "completed_at": None}, synchronize_session=False)
+        )
+        if reopened == 0:
+            raise ConflictError(TRY_AGAIN_MESSAGE)
+    db.session.expire_all()
+    return "Trip reopened."
 
 
 def _trip_status_by_item_id():
@@ -612,32 +692,48 @@ def purchase_days_by_item(item_ids):
 
 
 def average_days_between(days):
-    """The average gap, in days, between consecutive purchase days.
+    """The plain average gap, in days, between consecutive purchase days.
 
-    None with fewer than two days: one purchase says nothing about how often.
+    None with fewer than two days. Kept for comparison and tests: the app's
+    predictions use restock.usual_gap (see restock_estimate below).
     """
-    if len(days) < 2:
-        return None
-    gaps = [(later - earlier).days for earlier, later in zip(days, days[1:])]
-    return sum(gaps) / len(gaps)
+    return restock.usual_gap(days, method="mean")
 
 
 def restock_estimate(days, today):
     """How a staple's buying rhythm compares with today, or None if unknown.
 
+    The maths lives in restock.py (pure Python, benchmarked); see there.
     Returns {"usual_days": 7.0, "days_since_last": 9, "is_due": True}.
     """
-    usual_days = average_days_between(days)
-    if usual_days is None:
-        return None
-    days_since_last = (today - days[-1]).days
-    return {
-        "usual_days": usual_days,
-        "days_since_last": days_since_last,
-        # "Due" once the usual gap has passed. (A purchase dated after today,
-        # say from a wrong clock, gives a negative number: never due.)
-        "is_due": days_since_last >= usual_days,
-    }
+    return restock.restock_estimate(days, today)
+
+
+def snooze_suggestion(item_id, today=None):
+    """"Not yet" on a suggestion: hide it for about half its usual gap.
+
+    Half, so a weekly item comes back in 3-4 days and a monthly one in
+    about two weeks; at least 2 days, so it doesn't pop straight back.
+    Returns a message.
+    """
+    today = today or utc_now().date()
+    item = get_item(item_id)
+    days = purchase_days_by_item([item.id])[item.id]
+    usual = restock.usual_gap(days) or 0
+    hide_for = max(2, round(usual / 2))
+    hidden_until = today + timedelta(days=hide_for)
+    with saving_changes(TRY_AGAIN_MESSAGE):
+        snooze = NudgeSnooze.query.filter_by(item_id=item.id).first()
+        if snooze is None:
+            db.session.add(NudgeSnooze(item_id=item.id, hidden_until=hidden_until))
+        else:
+            snooze.hidden_until = hidden_until
+    return f"OK, I'll ask about {item.display_name} again in {hide_for} days."
+
+
+def _snoozed_item_ids(today):
+    """Items whose suggestion I said "Not yet" to, still hidden today."""
+    return {snooze.item_id for snooze in NudgeSnooze.query.filter(NudgeSnooze.hidden_until > today)}
 
 
 def get_restock_suggestions(today=None):
@@ -651,7 +747,12 @@ def get_restock_suggestions(today=None):
     """
     today = today or utc_now().date()
     on_trip = _trip_status_by_item_id()
-    staples = [item for item in Item.query.filter_by(is_staple=True) if item.id not in on_trip]
+    hidden = _snoozed_item_ids(today)
+    # Staples, plus items I don't keep in Pantry but buy often anyway
+    # (e.g. found on receipts): their rhythm is just as real.
+    frequent = {row["item"].id for row in most_bought(today) if row["is_frequent"]}
+    staples = [item for item in Item.query.filter(Item.is_staple.is_(True) | Item.id.in_(frequent))
+               if item.id not in on_trip and item.id not in hidden]
     days_by_item = purchase_days_by_item([item.id for item in staples])
 
     suggestions = []
@@ -1262,8 +1363,9 @@ def sections_used_at(store_id):
         labels.setdefault(mapping.section_label.casefold(), mapping.section_label)
     for order in SectionOrder.query.filter_by(store_id=store_id):
         labels.setdefault(order.section_label.casefold(), order.section_label)
-    positions = _learned_positions(store_id)
-    return sorted(labels.values(), key=lambda label: _section_sort_key(label, positions))
+    route = walking_route(db.session.get(Store, store_id))
+    rank = {place: index for index, place in enumerate(route)}
+    return sorted(labels.values(), key=lambda label: (rank.get(("section", label.casefold()), len(rank)), label.casefold()))
 
 
 def _same_spelling_as_before(store_id, label):
@@ -1400,23 +1502,18 @@ def group_by_location(trip_items, store):
     section's name (e.g. unplaced "Produce" items and a confirmed "Produce"
     section) share one group.
     """
-    positions = _learned_positions(store.id)
     locations = {}
-    groups = {}  # key -> {"label", "sort_key", "items"}
+    groups = {}  # place -> {"label", "items"}
     for trip_item in trip_items:
         location = get_item_location(store, trip_item.item)
         locations[trip_item.id] = location
-        if location["aisle_number"] is not None:
-            key = ("aisle", location["aisle_number"])
-            sort_key = (float(location["aisle_number"]), 0, "")
-        else:
-            key = ("section", location["section_label"].casefold())
-            sort_key = _section_sort_key(location["section_label"], positions)
-        if key not in groups:
-            groups[key] = {"label": location["label"], "sort_key": sort_key, "items": []}
-        groups[key]["items"].append(trip_item)
+        place = place_of(location["aisle_number"], location["section_label"])
+        if place not in groups:
+            groups[place] = {"label": location["label"], "items": []}
+        groups[place]["items"].append(trip_item)
 
-    ordered = sorted(groups.values(), key=lambda group: group["sort_key"])
+    route = walking_route(store, extra_places=groups.keys())
+    ordered = [groups[place] for place in route if place in groups]
     return [(group["label"], group["items"]) for group in ordered], locations
 
 
@@ -1431,56 +1528,81 @@ def _section_sort_key(label, positions):
     return (float(UNLEARNED_LABEL_POSITION), 1, key)
 
 
+def place_of(aisle_number, section_label):
+    """The key route_order uses for a place in a store: ("aisle", 3) or
+    ("section", "back wall"). Section names ignore case."""
+    if aisle_number is not None:
+        return ("aisle", aisle_number)
+    return ("section", section_label.casefold())
+
+
+def _starting_guess_key(place, positions):
+    """Sort key for the order assumed before learning (see walking_route)."""
+    kind, value = place
+    if kind == "aisle":
+        return (float(value), 0, "")
+    return _section_sort_key(value, positions)
+
+
+# How many of a store's latest finished trips the route is learned from.
+# Older ones would count very little anyway (see route_order.RECENCY_FADE),
+# and this keeps the work per page small.
+ROUTE_TRIPS_REMEMBERED = 30
+
+
+def past_routes_at(store_id):
+    """My finished trips at this store, as lists of places in check-off order.
+
+    Oldest trip first. Uses each item's CONFIRMED spot at this store today,
+    so fixing a wrong aisle also fixes what earlier trips taught. Items I
+    skipped (no confirmed spot) and undone check-offs (no purchase) aren't
+    counted.
+    """
+    rows = (
+        db.session.query(TripItem.trip_id, TripItem.checked_at, AisleMapping.aisle_number,
+                         AisleMapping.section_label, Trip.completed_at)
+        .join(PurchaseHistory, PurchaseHistory.trip_item_id == TripItem.id)
+        .join(Trip, Trip.id == TripItem.trip_id)
+        .join(AisleMapping, (AisleMapping.item_id == TripItem.item_id)
+              & (AisleMapping.store_id == PurchaseHistory.store_id))
+        .filter(PurchaseHistory.store_id == store_id, Trip.status == TRIP_COMPLETED)
+        .order_by(Trip.completed_at, Trip.id, TripItem.checked_at, TripItem.id)
+        .all()
+    )
+    trips = {}  # trip id -> places; dicts keep the order trips were added
+    for trip_id, _checked_at, aisle_number, section_label, _completed_at in rows:
+        trips.setdefault(trip_id, []).append(place_of(aisle_number, section_label))
+    return list(trips.values())[-ROUTE_TRIPS_REMEMBERED:]
+
+
+def walking_route(store, extra_places=()):
+    """Every known place in this store, in the order I usually walk them.
+
+    Learned from past trips by route_order.learn_route. Before there's any
+    history (or for places never visited), the starting guess decides:
+    numbered aisles in number order, sections at their saved position
+    (SectionOrder, e.g. from sample data), then the usual category order.
+    """
+    positions = _learned_positions(store.id)
+    places = set(extra_places)
+    for mapping in AisleMapping.query.filter_by(store_id=store.id):
+        places.add(place_of(mapping.aisle_number, mapping.section_label))
+    for label in positions:
+        places.add(("section", label))
+    starting_order = sorted(places, key=lambda place: _starting_guess_key(place, positions))
+    return route_order.learn_route(past_routes_at(store.id), starting_order)
+
+
 def _learned_positions(store_id):
-    """{section label (lower case): learned walking position} for one store."""
+    """{section label (lower case): saved walking position} for one store.
+
+    These SectionOrder rows are a starting guess (the sample data has some),
+    not something trips change any more: see walking_route."""
     positions = {}
     for order in SectionOrder.query.filter_by(store_id=store_id).order_by(SectionOrder.id):
         # setdefault: the oldest row wins, matching find_section_order.
         positions.setdefault(order.section_label.casefold(), order.walking_position)
     return positions
-
-
-def learn_walking_order(trip):
-    """Learn the order I walk through each store's sections from one trip.
-
-    Called when a trip is finished. For each store I checked things off at
-    (I may have switched stores mid-trip), take the CONFIRMED locations of
-    what I bought, in the order I checked them off. Each section's position
-    is "just after the place before it": first place = 0, a section after
-    aisle 7 = 7.5, a section after a section at 2.0 = 2.5. Positions are
-    averaged over trips, so one unusual trip doesn't reorder everything.
-
-    Only sections are learned; numbered aisles already have their order.
-    Undone check-offs aren't counted (they have no purchase), and items
-    whose location I skipped aren't either (they have no confirmed spot).
-    """
-    checked = [ti for ti in trip.trip_items if ti.is_checked and ti.purchase is not None]
-    checked.sort(key=lambda ti: (ti.checked_at, ti.id))
-
-    store_ids = []
-    for trip_item in checked:
-        if trip_item.purchase.store_id is not None and trip_item.purchase.store_id not in store_ids:
-            store_ids.append(trip_item.purchase.store_id)
-
-    for store_id in store_ids:
-        previous_position = None
-        seen = set()
-        for trip_item in checked:
-            if trip_item.purchase.store_id != store_id:
-                continue
-            mapping = AisleMapping.query.filter_by(store_id=store_id, item_id=trip_item.item_id).first()
-            if mapping is None:
-                continue
-            if mapping.aisle_number is not None:
-                previous_position = float(mapping.aisle_number)
-                continue
-            label_key = mapping.section_label.casefold()
-            if label_key in seen:
-                continue  # only the first visit to a section counts
-            seen.add(label_key)
-            observed = 0.0 if previous_position is None else previous_position + 0.5
-            _record_section_visit(store_id, mapping.section_label, observed)
-            previous_position = observed
 
 
 def find_section_order(store_id, section_label):
@@ -1490,19 +1612,6 @@ def find_section_order(store_id, section_label):
         if existing.section_label.casefold() == section_label.casefold():
             return existing
     return None
-
-
-def _record_section_visit(store_id, section_label, observed_position):
-    """Add one observation to a section's average walking position."""
-    order = find_section_order(store_id, section_label)
-    if order is None:
-        order = SectionOrder(store_id=store_id, section_label=section_label,
-                             walking_position=observed_position, observations=1)
-        db.session.add(order)
-        return
-    total = order.walking_position * order.observations + observed_position
-    order.observations += 1
-    order.walking_position = total / order.observations
 
 
 # --- The aisle picker ---------------------------------------------------------
@@ -1588,3 +1697,202 @@ def save_location_from_picker(trip_item_id, aisle_number=None, section_label=Non
     mapping = set_item_location(store.id, trip_item.item_id, aisle_number, section_label, now=now)
     where = location_label(mapping.aisle_number, mapping.section_label)
     return f"Saved: {name} is in {where} at {store.name}."
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+AUTO_ADD_DUE = "auto_add_due"
+
+
+def setting_is_on(name):
+    setting = AppSetting.query.filter_by(name=name).first()
+    return setting is not None and setting.value == "on"
+
+
+def set_setting(name, turned_on):
+    with saving_changes(TRY_AGAIN_MESSAGE):
+        setting = AppSetting.query.filter_by(name=name).first()
+        if setting is None:
+            setting = AppSetting(name=name, value="off")
+            db.session.add(setting)
+        setting.value = "on" if turned_on else "off"
+
+
+# ---------------------------------------------------------------------------
+# Frequently bought (Stage 6)
+# ---------------------------------------------------------------------------
+
+# "Frequent" = bought on at least this many different days in the last
+# FREQUENT_WINDOW_DAYS. Four, so it takes a real habit, not a few visits.
+FREQUENT_MIN_DAYS = 4
+FREQUENT_WINDOW_DAYS = 120
+
+
+def most_bought(today=None, limit=10):
+    """My most bought items lately, most first.
+
+    Counts distinct DAYS in the last FREQUENT_WINDOW_DAYS (from trips and
+    receipts alike), so buying three on one day counts once.
+    Returns [{"item", "days", "is_frequent", "is_staple"}].
+    """
+    today = today or utc_now().date()
+    since = datetime.combine(today - timedelta(days=FREQUENT_WINDOW_DAYS), time())
+    days_by_item = {}
+    for purchase in PurchaseHistory.query.filter(PurchaseHistory.purchased_at >= since):
+        days_by_item.setdefault(purchase.item_id, set()).add(purchase.purchased_at.date())
+    rows = []
+    for item_id, days in days_by_item.items():
+        if len(days) < 2:
+            continue
+        item = db.session.get(Item, item_id)
+        rows.append({"item": item, "days": len(days), "is_frequent": len(days) >= FREQUENT_MIN_DAYS,
+                     "is_staple": item.is_staple})
+    rows.sort(key=lambda row: (-row["days"], row["item"].display_name.casefold()))
+    return rows[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Receipts (Stage 6)
+# ---------------------------------------------------------------------------
+
+MAX_RECEIPT_TEXT = 20_000
+MAX_RECEIPT_LINES = 80
+
+
+def match_receipt_line(product_text, items):
+    """The item a receipt line most likely is, or None (see receipts.py).
+
+    A wording I confirmed before wins; otherwise the best word match.
+    """
+    alias = ReceiptAlias.query.filter_by(receipt_key=receipts.alias_key(product_text)).first()
+    if alias is not None:
+        return db.session.get(Item, alias.item_id)
+    return receipts.best_match(product_text, items)
+
+
+def review_receipt(text, today=None):
+    """Turn receipt text into rows for me to check before anything is saved.
+
+    Returns {"purchased_on": date, "date_found": bool, "rows": [
+        {"raw": "GV 2% MLK GAL", "name": "Milk", "matched": True}, ...]}.
+    """
+    today = today or utc_now().date()
+    text = (text or "")[:MAX_RECEIPT_TEXT]
+    found = receipts.find_date(text, today)
+    items = Item.query.all()
+    rows = []
+    for product_text in receipts.product_lines(text)[:MAX_RECEIPT_LINES]:
+        item = match_receipt_line(product_text, items)
+        rows.append({
+            "raw": product_text,
+            "name": item.display_name if item else receipts.guessed_name(product_text),
+            "matched": item is not None,
+        })
+    return {"purchased_on": found or today, "date_found": found is not None, "rows": rows}
+
+
+def parse_receipt_date(raw_date, today=None):
+    """The date from the review form (YYYY-MM-DD), checked, or a GroceryError."""
+    today = today or utc_now().date()
+    try:
+        purchased_on = date.fromisoformat((raw_date or "").strip())
+    except ValueError:
+        raise GroceryError("Please enter the receipt's date.")
+    if purchased_on > today:
+        raise GroceryError("The receipt's date can't be in the future.")
+    if (today - purchased_on).days > 366:
+        raise GroceryError("That receipt is more than a year old.")
+    return purchased_on
+
+
+def _already_bought_that_day(item_id, purchased_on):
+    start = datetime.combine(purchased_on, time())
+    return PurchaseHistory.query.filter(
+        PurchaseHistory.item_id == item_id,
+        PurchaseHistory.purchased_at >= start,
+        PurchaseHistory.purchased_at < start + timedelta(days=1),
+    ).first() is not None
+
+
+def save_receipt(rows, raw_date, store_id=None, today=None):
+    """Save the lines I confirmed on the review screen. Returns a message.
+
+    rows: [{"raw": receipt text, "name": generic product name,
+            "detail": optional brand/variant, "include": bool}].
+    Each included line becomes a purchase of the named item on the
+    receipt's date, unless that item already has a purchase that day (say,
+    checked off on a trip): then nothing new is recorded, so the trip and
+    the receipt never count the same shopping twice.
+    """
+    purchased_on = parse_receipt_date(raw_date, today)
+    store = get_row(Store, store_id) if store_id else None
+    chosen = []
+    for row in rows:
+        if not row.get("include"):
+            continue
+        raw = tidy_text((row.get("raw") or "")[:receipts.MAX_LINE_LENGTH]) or "?"
+        name = clean_display_name(row.get("name"))  # GroceryError for blank or too long
+        detail = tidy_text((row.get("detail") or "")[:MAX_NAME_LENGTH]) or None
+        chosen.append((raw, name, detail))
+    if not chosen:
+        raise GroceryError("Tick at least one line to save, or cancel.")
+
+    fingerprint = receipts.receipt_fingerprint(purchased_on, store.id if store else None,
+                                               [raw for raw, _, _ in chosen])
+    if ReceiptImport.query.filter_by(fingerprint=fingerprint).first() is not None:
+        raise GroceryError("This receipt was already saved, so nothing was added.")
+
+    recorded = already = 0
+    with saving_changes("This receipt was already saved, so nothing was added."):
+        receipt = ReceiptImport(store_id=store.id if store else None, purchased_on=purchased_on,
+                                fingerprint=fingerprint)
+        db.session.add(receipt)
+        db.session.flush()
+        for raw, name, detail in chosen:
+            item = find_item_by_name(name)
+            if item is None:
+                # New things from a receipt start as one-offs; I can make
+                # them staples in Pantry ("Make staple") if I keep buying them.
+                item = Item(display_name=name, normalized_name=normalize_name(name),
+                            category=guess_category(name), is_staple=False)
+                db.session.add(item)
+                db.session.flush()
+            purchase = None
+            if not _already_bought_that_day(item.id, purchased_on):
+                purchase = PurchaseHistory(item_id=item.id, store_id=receipt.store_id,
+                                           purchased_at=datetime.combine(purchased_on, time(12)))
+                db.session.add(purchase)
+                db.session.flush()
+                recorded += 1
+            else:
+                already += 1
+            db.session.add(ReceiptLine(receipt_id=receipt.id, raw_text=raw, item_id=item.id,
+                                       detail=detail, purchase_id=purchase.id if purchase else None))
+            _remember_receipt_wording(raw, item.id)
+    message = f"Saved {recorded} purchase{'s' if recorded != 1 else ''} from your receipt."
+    if already:
+        message += f" {already} {'was' if already == 1 else 'were'} already recorded that day."
+    return message
+
+
+def _remember_receipt_wording(raw, item_id):
+    """Next time this wording appears, match it to the same item."""
+    key = receipts.alias_key(raw)
+    if not key:
+        return
+    alias = ReceiptAlias.query.filter_by(receipt_key=key).first()
+    if alias is None:
+        db.session.add(ReceiptAlias(receipt_key=key, item_id=item_id))
+    else:
+        alias.item_id = item_id
+    db.session.flush()
+
+
+def make_staple(item_id):
+    """"Make staple" for a frequently bought item that isn't in Pantry yet."""
+    item = get_item(item_id)
+    item.is_staple = True
+    db.session.commit()
+    return f"{item.display_name} is now in your pantry."

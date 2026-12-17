@@ -23,6 +23,22 @@
     </div>
 
     <div class="aisle-sheet-body overflow-y-auto px-4 pb-4">
+      {# Compact on purpose: typing (or one tap below) is all most items
+         need, so the list above stays visible. The full aisle grid is at
+         the bottom of this panel, a short scroll away. #}
+      {# A separate form, so pressing Enter here saves the typed text
+         (in the form below, Enter would "press" its first button). #}
+      <form hx-post="{{ save_url }}" hx-disabled-elt="find button" method="post" action="{{ save_url }}"
+            class="mt-3 flex gap-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {# The store this panel is about: if it changes meanwhile, nothing is saved. #}
+        <input type="hidden" name="store_id" value="{{ picker.store.id }}">
+        <label class="sr-only" for="typed-location">Another aisle or section</label>
+        <input id="typed-location" name="typed_location" maxlength="40" autocomplete="off"
+               value="{{ typed_location or '' }}" placeholder="Something else, e.g. Aisle 42 or Bulk bins"
+               class="h-11 min-w-0 flex-1 rounded-lg border border-stone-500 px-3 text-base">
+        <button type="submit" class="h-11 shrink-0 rounded-lg bg-green-700 px-4 font-semibold text-white hover:bg-green-800">Save</button>
+      </form>
       {# Every choice below is a submit button: tapping one saves it. #}
       <form hx-post="{{ save_url }}" hx-disabled-elt="find button" method="post" action="{{ save_url }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -64,15 +80,6 @@
           </div>
         {% endif %}
 
-        <p class="mt-3 mb-1 text-xs font-semibold uppercase tracking-wide text-stone-600">Aisle</p>
-        {# 5 columns on very narrow phones, so each button stays at least 44px wide. #}
-        <div class="grid grid-cols-5 gap-1.5 min-[360px]:grid-cols-6" role="group" aria-label="Aisle numbers">
-          {% for number in picker.aisle_numbers %}
-            <button type="submit" name="aisle_number" value="{{ number }}" aria-label="Aisle {{ number }}"
-                    class="h-11 rounded-lg border border-stone-300 font-medium hover:bg-stone-50">{{ number }}</button>
-          {% endfor %}
-        </div>
-
         <p class="mt-3 mb-1 text-xs font-semibold uppercase tracking-wide text-stone-600">Section</p>
         <div class="flex flex-wrap gap-2">
           {# Its own category first: the likeliest answer. #}
@@ -86,21 +93,17 @@
             <button type="submit" name="section_label" value="{{ label }}" class="chip">{{ label }}</button>
           {% endfor %}
         </div>
+
+        <p class="mt-3 mb-1 text-xs font-semibold uppercase tracking-wide text-stone-600">Aisle</p>
+        {# 5 columns on very narrow phones, so each button stays at least 44px wide. #}
+        <div class="grid grid-cols-5 gap-1.5 min-[360px]:grid-cols-6" role="group" aria-label="Aisle numbers">
+          {% for number in picker.aisle_numbers %}
+            <button type="submit" name="aisle_number" value="{{ number }}" aria-label="Aisle {{ number }}"
+                    class="h-11 rounded-lg border border-stone-300 font-medium hover:bg-stone-50">{{ number }}</button>
+          {% endfor %}
+        </div>
       </form>
 
-      {# A separate form, so pressing Enter here saves the typed text
-         (in the form above, Enter would "press" the first button). #}
-      <form hx-post="{{ save_url }}" hx-disabled-elt="find button" method="post" action="{{ save_url }}"
-            class="mt-3 flex gap-2">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        {# The store this panel is about: if it changes meanwhile, nothing is saved. #}
-        <input type="hidden" name="store_id" value="{{ picker.store.id }}">
-        <label class="sr-only" for="typed-location">Another aisle or section</label>
-        <input id="typed-location" name="typed_location" maxlength="40" autocomplete="off"
-               value="{{ typed_location or '' }}" placeholder="Something else, e.g. Aisle 42 or Bulk bins"
-               class="h-11 min-w-0 flex-1 rounded-lg border border-stone-500 px-3 text-base">
-        <button type="submit" class="h-11 shrink-0 rounded-lg bg-green-700 px-4 font-semibold text-white hover:bg-green-800">Save</button>
-      </form>
     </div>
   </div>
 </section>

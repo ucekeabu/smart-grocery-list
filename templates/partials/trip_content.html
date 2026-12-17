@@ -1,3 +1,25 @@
+{# The Finish trip form. A macro, because it's shown in one of two places:
+   right under "Everything's in the cart" when nothing is left (so it's
+   easy to reach), otherwise at the end of the list. #}
+{% macro finish_form() %}
+  {% if trip and (to_buy or bought) %}
+    <form hx-post="{{ url_for('pages.finish_trip', trip_id=trip.id) }}" hx-disabled-elt="find button"
+          method="post" action="{{ url_for('pages.finish_trip', trip_id=trip.id) }}"
+          id="finish-trip" class="rounded-xl border border-stone-200 bg-white p-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if to_buy %}
+        <label class="mb-3 flex min-h-11 items-center gap-3 text-sm">
+          <input type="checkbox" name="carry_over" value="1" checked class="h-5 w-5 accent-green-700">
+          Carry {{ to_buy|length }} unchecked item{{ 's' if to_buy|length != 1 }} to my next trip
+        </label>
+      {% endif %}
+      <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
+        Finish trip
+      </button>
+    </form>
+  {% endif %}
+{% endmacro %}
+
 {# The whole Trip checklist. HTMX replaces this block after every Trip action. #}
 <section id="page-content">
   {% include "partials/message.html" %}
@@ -31,6 +53,10 @@
       <h1 class="text-2xl font-bold">Trip</h1>
       {% if total_count %}
         <p class="text-sm font-medium text-stone-700">{{ done_count }} of {{ total_count }} done</p>
+        {% if to_buy and bought %}
+          {# Finish is at the very end of a long list: one tap jumps there. #}
+          <a href="#finish-trip" class="inline-flex min-h-11 items-center text-sm font-semibold text-green-700 underline">Done shopping?</a>
+        {% endif %}
       {% endif %}
     </div>
     {% if total_count %}
@@ -54,9 +80,10 @@
       </a>
     </div>
   {% elif not to_buy %}
-    <p class="mb-6 rounded-xl border border-green-200 bg-green-50 px-4 py-4 text-center font-medium text-green-800">
+    <p class="mb-3 rounded-xl border border-green-200 bg-green-50 px-4 py-4 text-center font-medium text-green-800">
       <span aria-hidden="true">🎉</span> Everything's in the cart. Tap Finish trip when you're done.
     </p>
+    <div class="mb-6">{{ finish_form() }}</div>
   {% endif %}
 
   {# One group per aisle or section (with a store chosen) or per category
@@ -134,22 +161,7 @@
     </ul>
   {% endif %}
 
-  {% if trip and (to_buy or bought) %}
-    <form hx-post="{{ url_for('pages.finish_trip', trip_id=trip.id) }}" hx-disabled-elt="find button"
-          method="post" action="{{ url_for('pages.finish_trip', trip_id=trip.id) }}"
-          class="rounded-xl border border-stone-200 bg-white p-4">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      {% if to_buy %}
-        <label class="mb-3 flex min-h-11 items-center gap-3 text-sm">
-          <input type="checkbox" name="carry_over" value="1" checked class="h-5 w-5 accent-green-700">
-          Carry {{ to_buy|length }} unchecked item{{ 's' if to_buy|length != 1 }} to my next trip
-        </label>
-      {% endif %}
-      <button type="submit" class="h-12 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-800">
-        Finish trip
-      </button>
-    </form>
-  {% endif %}
+  {% if to_buy %}{{ finish_form() }}{% endif %}
 
   {% if aisle_picker %}
     {% include "partials/aisle_picker.html" %}

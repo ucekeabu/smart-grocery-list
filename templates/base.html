@@ -18,7 +18,7 @@
 </head>
 {# hx-headers: every HTMX request sends the CSRF token, so no form can forget it.
    hx-indicator: while any request is running, the thin bar at the top shows. #}
-<body class="bg-stone-50 text-stone-900 antialiased overflow-x-hidden {{ 'no-add-bar' if hide_add_bar }}"
+<body class="bg-stone-50 text-stone-900 antialiased overflow-x-hidden {{ 'no-add-bar' if hide_add_bar }} {{ 'page-' ~ active_tab if active_tab }}"
       hx-headers='{"X-CSRFToken": "{{ csrf_token() }}"}'
       hx-indicator="#loading-bar">
   {# Decorative only (aria-hidden): buttons already show they're busy. #}

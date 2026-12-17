@@ -44,7 +44,8 @@ document.body.addEventListener("htmx:afterSettle", () => {
   const target = sameButton || heading;
   if (!target) return;
   if (!sameButton) target.setAttribute("tabindex", "-1"); // headings can't take focus otherwise
-  target.focus({ preventScroll: Boolean(sameButton) });
+  // preventScroll: moving focus must never jump the page while shopping.
+  target.focus({ preventScroll: true });
 });
 
 // --- 3. Escape --------------------------------------------------------------

@@ -2877,6 +2877,17 @@ def s4_orders(store_id):
             for o in SectionOrder.query.filter_by(store_id=store_id)}
 
 
+# Corrected after the MVP scope change: several Stage 4 tests below checked
+# that finishing a trip saved averaged section positions (s4_orders). That
+# rule was replaced, as approved, by learning from pairs of places in past
+# trips (route_order.py), and trips no longer write SectionOrder at all.
+# Those tests now check what the new method learns from instead:
+# s4_routes = one list of places per finished trip at the store.
+def s4_routes(store_id):
+    db.session.expire_all()
+    return services.past_routes_at(store_id)
+
+
 def s4_headers(body):
     """[(label, count, by_category)] for each to-buy group header, in page order."""
     return [(htmllib.unescape(m.group(1)).strip(), int(m.group(2)), bool(m.group(3)))
@@ -3120,7 +3131,9 @@ def test_s4_case_variant_labels_share_spelling_group_and_section_order(client, a
         s4_check(client, ti)
     trip = Trip.query.filter_by(status="active").one()
     client.post(f"/trips/{trip.id}/finish", headers=HX)
-    assert s4_orders(store.id) == {"Back wall": (0.0, 1)}
+    # One spelling, one place: the three check-offs are the same section.
+    assert s4_routes(store.id) == [[("section", "back wall")] * 3]
+    assert services.walking_route(store).count(("section", "back wall")) == 1
 
 
 def test_s4_clear_with_nothing_saved_and_clear_only_this_store(client, app):
@@ -3304,7 +3317,7 @@ def test_s4_repeated_check_undo_check_prompt_and_learning(client, app):
     trip = Trip.query.filter_by(status="active").one()
     client.post(f"/trips/{trip.id}/finish", headers=HX)
     client.post(f"/trips/{trip.id}/finish", headers=HX)
-    assert s4_orders(store.id) == {"Deli": (0.0, 1)}
+    assert s4_routes(store.id) == [[("section", "deli")]]
 
 
 def test_s4_undone_and_skipped_items_are_not_observations(app):
@@ -3325,7 +3338,9 @@ def test_s4_undone_and_skipped_items_are_not_observations(app):
         services.check_off(items[name][0], now=S4_T0 + timedelta(minutes=minute))
     services.undo_check_off(items["Undone thing"][0])
     services.finish_trip(trip.id, carry_over_unchecked=False)
-    assert s4_orders(store.id) == {"Front": (0.0, 1), "Deli": (7.5, 1)}
+    # No Bakery (undone), nothing for the skipped item; Front is one place.
+    assert s4_routes(store.id) == [[("section", "front"), ("aisle", 7), ("section", "deli"),
+                                    ("section", "front")]]
 
 
 def test_s4_finish_twice_sequentially_learns_once(client, app):
@@ -3337,7 +3352,7 @@ def test_s4_finish_twice_sequentially_learns_once(client, app):
     for _ in range(3):
         r = client.post(f"/trips/{trip.id}/finish", headers=HX)
         assert r.status_code == 200
-    assert s4_orders(store.id) == {"Deli": (0.0, 1)}
+    assert s4_routes(store.id) == [[("section", "deli")]]
 
 
 def test_s4_race_double_finish_learns_once(prod_client, app, monkeypatch):
@@ -3354,30 +3369,33 @@ def test_s4_race_double_finish_learns_once(prod_client, app, monkeypatch):
     trip_id, store_id = trip.id, store.id
     db.session.expire_all()
 
-    original = services.learn_walking_order
+    # (Corrected: the other tap used to be simulated inside
+    # learn_walking_order, which no longer exists. It now finishes the trip
+    # just before this request's first write, the same moment in practice.)
     fired = []
 
-    def other_tap_finished_first(trip_obj):
-        if not fired:
-            fired.append(True)
-            conn = sqlite3.connect(db_file(), timeout=5)
-            try:
-                conn.execute("UPDATE trip SET status='completed', completed_at='2026-06-01' "
-                             "WHERE id=?", (trip_id,))
-                conn.execute("INSERT INTO section_order (store_id, section_label, "
-                             "walking_position, observations) VALUES (?, 'Deli', 0.0, 1)",
-                             (store_id,))
-                conn.commit()
-            finally:
-                conn.close()
-        return original(trip_obj)
+    def other_tap_finished_first(conn_, cursor, statement, *args):
+        if fired or not statement.lstrip().upper().startswith("UPDATE"):
+            return
+        fired.append(True)
+        conn = sqlite3.connect(db_file(), timeout=5)
+        try:
+            conn.execute("UPDATE trip SET status='completed', completed_at='2026-06-01' "
+                         "WHERE id=?", (trip_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
-    monkeypatch.setattr(services, "learn_walking_order", other_tap_finished_first)
-    r = prod_client.post(f"/trips/{trip_id}/finish", headers=HX)
+    event.listen(db.engine, "before_cursor_execute", other_tap_finished_first)
+    try:
+        r = prod_client.post(f"/trips/{trip_id}/finish", headers=HX)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", other_tap_finished_first)
     assert fired
     assert r.status_code == 200
     assert_no_leak(r)
-    assert s4_orders(store_id) == {"Deli": (0.0, 1)}
+    assert s4_routes(store_id) == [[("section", "deli")]]
+    assert Trip.query.filter_by(status="active").count() == 0
 
 
 def test_s4_concurrent_finish_never_500_and_one_active_trip(live_server, tmp_path):
@@ -3396,7 +3414,8 @@ def test_s4_concurrent_finish_never_500_and_one_active_trip(live_server, tmp_pat
     responses = _hammer(live_server, f"/trips/{trip_id}/finish", data={"carry_over": "1"})
     assert all(r.status_code == 200 for r in responses)
     assert _sql(tmp_path, "SELECT COUNT(*) FROM trip WHERE status='active'")[0][0] == 1
-    assert _sql(tmp_path, "SELECT observations FROM section_order") == [(1,)]
+    # Finished exactly once: one completed trip, which the route learns from once.
+    assert _sql(tmp_path, "SELECT COUNT(*) FROM trip WHERE status='completed'")[0][0] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -3533,9 +3552,10 @@ def test_s4_actions_at_one_freshway_never_change_another(client, app):
     for s in (maple, corner):
         assert s4_mappings(store_id=s.id) == before[s.id]
     assert s4_orders(corner.id) == orders_before
-    assert s4_orders(maple.id) == {}
+    assert s4_routes(maple.id) == [] and s4_routes(corner.id) == []
     # Milk (Aisle 2), Bananas (Front), Eggs (Aisle 40), Spinach (Back wall).
-    assert s4_orders(harbor.id) == {"Front": (2.5, 1), "Back wall": (40.5, 1)}
+    assert s4_routes(harbor.id) == [[("aisle", 2), ("section", "front"), ("aisle", 40),
+                                     ("section", "back wall")]]
 
 
 # ---------------------------------------------------------------------------

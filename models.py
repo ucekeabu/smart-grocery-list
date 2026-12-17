@@ -243,7 +243,13 @@ class AisleMapping(db.Model):
 
 
 class SectionOrder(db.Model):
-    """The order I tend to walk through sections of one store."""
+    """A starting guess for where a section comes in one store's walking order.
+
+    Since the MVP update this is only a starting point (the sample data
+    sets some). The real order is learned from past trips each time it's
+    needed: see services.walking_route and route_order.py. Trips no longer
+    write here.
+    """
 
     id = db.Column(db.Integer, primary_key=True)
     store_id = db.Column(
@@ -257,3 +263,86 @@ class SectionOrder(db.Model):
     __table_args__ = (
         UniqueConstraint("store_id", "section_label", name="one_order_per_section"),
     )
+
+
+class NudgeSnooze(db.Model):
+    """"Not yet" on a "Probably running low?" suggestion: hide it until a day.
+
+    A table of its own (rather than a new column on Item) because
+    db.create_all() adds new tables to an existing database by itself, but
+    never new columns, so existing data needs no migration.
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    item_id = db.Column(
+        db.Integer, db.ForeignKey("item.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    hidden_until = db.Column(db.Date, nullable=False)
+
+
+class ReceiptImport(db.Model):
+    """One receipt I scanned and confirmed (Stage 6).
+
+    The photo itself is never stored or even uploaded: the phone reads the
+    text, and only the lines I confirmed are kept (see ReceiptLine).
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    store_id = db.Column(db.Integer, db.ForeignKey("store.id", ondelete="SET NULL"))
+    purchased_on = db.Column(db.Date, nullable=False)
+    imported_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    # The same receipt confirmed twice would double my purchases. This is a
+    # summary of its date and lines (see receipts.receipt_fingerprint); the
+    # database refuses a second receipt with the same one.
+    fingerprint = db.Column(db.String(64), nullable=False, unique=True)
+
+    lines = db.relationship("ReceiptLine", back_populates="receipt", cascade="all, delete-orphan")
+
+
+class ReceiptLine(db.Model):
+    """A product line from a receipt, kept for reference.
+
+    raw_text is what the receipt said ("GV 2% MLK GAL"); item is the generic
+    product I confirmed it was (Milk); detail is the optional brand or
+    variant ("Great Value 2%"). Predictions and aisles use the item only,
+    so buying a different brand doesn't split Milk's history in two.
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    receipt_id = db.Column(
+        db.Integer, db.ForeignKey("receipt_import.id", ondelete="CASCADE"), nullable=False
+    )
+    raw_text = db.Column(db.String(120), nullable=False)
+    item_id = db.Column(db.Integer, db.ForeignKey("item.id", ondelete="CASCADE"), nullable=False)
+    detail = db.Column(db.String(100))
+    # The purchase this line created, or None if it was already recorded
+    # (bought on a trip that day, or twice on one receipt).
+    purchase_id = db.Column(db.Integer, db.ForeignKey("purchase_history.id", ondelete="SET NULL"))
+
+    receipt = db.relationship("ReceiptImport", back_populates="lines")
+    item = db.relationship("Item")
+
+
+class ReceiptAlias(db.Model):
+    """What a receipt wording turned out to be, so next time it matches.
+
+    After I confirm that "GV 2% MLK GAL" is Milk, that wording (cleaned up,
+    see receipts.alias_key) points straight at Milk. Fixing a wrong match
+    replaces the old answer.
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    receipt_key = db.Column(db.String(120), nullable=False, unique=True)
+    item_id = db.Column(db.Integer, db.ForeignKey("item.id", ondelete="CASCADE"), nullable=False)
+
+
+class AppSetting(db.Model):
+    """A simple on/off preference, stored by name (e.g. "auto_add_due").
+
+    A tiny key/value table rather than one column per setting, so adding a
+    setting later needs no change to the database.
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(40), nullable=False, unique=True)
+    value = db.Column(db.String(40), nullable=False)

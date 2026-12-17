@@ -15,9 +15,13 @@
   /* The tabs alone: 0.25 + 3.25 + 0.25 (see above). */
   --tabs-height: 3.75rem;
   /* Aisle picker: its scrolling part is at most this tall ... */
-  --picker-body-height: 50vh;
+  --picker-body-height: 34vh;
   /* ... plus at most this much for its title (2 lines) and Skip. */
   --picker-head-height: 6rem;
+}
+/* Pantry's add bar has one more row ("Add to trip too"): 0.25 + 2.75rem. */
+body.page-pantry {
+  --bottom-stack: 14rem;
 }
 /* Pages without the add bar (the store picker) only have the tabs at the
    bottom, so toasts sit just above the tabs instead of floating mid-screen. */
@@ -60,6 +64,10 @@ body:has(details[open]) .page-main {
 }
 .toast-success {
   animation: toast-fade-out 0.4s ease-in 3.5s forwards;
+}
+/* A toast with an Undo button must be tappable (the others let taps through). */
+.toast-with-undo {
+  pointer-events: auto;
 }
 @keyframes toast-fade-out {
   to { opacity: 0; visibility: hidden; }

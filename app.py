@@ -34,7 +34,7 @@ from flask_wtf.csrf import CSRFError, CSRFProtect
 
 import services
 import store_finder
-from models import db
+from models import TripItem, db
 
 # Paths are based on this file's location, not on the folder the app was
 # started from. Otherwise "python grocery-app/app.py" from another folder
@@ -514,7 +514,8 @@ def suggest_items():
 def add_item():
     page = current_page()
     as_staple = request.form.get("kind", "staple") == "staple"
-    add_to_trip = services.should_add_to_trip(page, as_staple)
+    also_to_trip = request.form.get("also_trip") == "1"
+    add_to_trip = services.should_add_to_trip(page, as_staple, also_to_trip)
     _, message = services.add_item(request.form.get("name"), as_staple, add_to_trip)
     if not is_htmx_request():
         return show_page(page, message=message)
@@ -553,7 +554,18 @@ def edit_item(item_id):
 @pages.post("/items/<int:item_id>/remove")
 def remove_item(item_id):
     item = services.remove_staple(item_id)
-    return show_page("pantry", message=f"Removed {item.display_name} from your pantry.")
+    return show_page("pantry", message=f"Removed {item.display_name} from your pantry.",
+                     undo_url=url_for("pages.restore_item", item_id=item.id))
+
+
+@pages.post("/items/<int:item_id>/restore")
+def restore_item(item_id):
+    return show_page("pantry", message=services.restore_staple(item_id))
+
+
+@pages.post("/items/<int:item_id>/not-yet")
+def not_yet(item_id):
+    return show_page("pantry", message=services.snooze_suggestion(item_id))
 
 
 @pages.post("/trip-items/<int:trip_item_id>/check")
@@ -607,15 +619,29 @@ def undo_item(trip_item_id):
 
 @pages.post("/trip-items/<int:trip_item_id>/remove")
 def remove_trip_item(trip_item_id):
+    trip_item = services.get_row(TripItem, trip_item_id)
+    item_id = trip_item.item_id if trip_item else None
     name = services.remove_from_trip(trip_item_id)
-    return show_page("trip", message=f"Removed {name} from this trip.")
+    return show_page("trip", message=f"Removed {name} from this trip.",
+                     undo_url=url_for("pages.put_back_item", item_id=item_id))
+
+
+@pages.post("/items/<int:item_id>/put-back")
+def put_back_item(item_id):
+    return show_page("trip", message=services.put_back_on_trip(item_id))
 
 
 @pages.post("/trips/<int:trip_id>/finish")
 def finish_trip(trip_id):
     carry_over = request.form.get("carry_over") == "1"
     message = services.finish_trip(trip_id, carry_over)
-    return show_page("trip", message=message)
+    return show_page("trip", message=message,
+                     undo_url=url_for("pages.reopen_trip", trip_id=trip_id))
+
+
+@pages.post("/trips/<int:trip_id>/reopen")
+def reopen_trip(trip_id):
+    return show_page("trip", message=services.reopen_trip(trip_id))
 
 
 # ---------------------------------------------------------------------------

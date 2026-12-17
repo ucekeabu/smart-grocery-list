@@ -35,6 +35,14 @@
                 <span aria-hidden="true">+</span> Add to trip
               </button>
             </form>
+            <form hx-post="{{ url_for('pages.not_yet', item_id=item.id) }}" hx-disabled-elt="find button"
+                  method="post" action="{{ url_for('pages.not_yet', item_id=item.id) }}" class="shrink-0">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" id="not-yet-{{ item.id }}" aria-label="Not yet: {{ item.display_name }}"
+                      class="h-11 rounded-lg px-2 text-sm font-medium text-amber-950 hover:bg-amber-100">
+                Not yet
+              </button>
+            </form>
           </li>
         {% endfor %}
       </ul>
