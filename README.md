@@ -2,9 +2,13 @@
 
 A minimalist, mobile-first grocery list built with Flask, SQLite, Jinja and HTMX.
 
-**Current state: all 5 stages built** (Pantry ↔ Trip loop, shopping-mode UI, stores and
-location, aisle learning, smart nudges, password login). See "Deploy online" to put it on
-the internet with HTTPS.
+**Current state: MVP complete.** All 5 stages plus the receipt scanner (Stage 6) are built:
+Pantry ↔ Trip loop, shopping-mode UI, stores and location, aisle learning, an adaptive
+walking route, predictive restocking, receipt import and password login. See "Deploy online"
+to put it on the internet with HTTPS.
+
+**To understand how it works, read [ALGORITHMS.md](ALGORITHMS.md)**: route ordering,
+restocking and receipts, with benchmark results and examples you can work through by hand.
 
 ## How it works
 
@@ -13,7 +17,16 @@ the internet with HTTPS.
   the purchase. **Undo** removes the purchase record again. **Finish trip** clears the list
   and can carry unbought items over to your next trip.
 - **Staple vs Just this once**: staples live in Pantry permanently. One-off items only appear
-  on the trip, but are remembered for later.
+  on the trip, but are remembered for later. In Pantry, tick **Add to trip too** to also put a
+  new staple on your list.
+- **Undo instead of "Are you sure?"**: after removing something, or finishing a trip, the
+  message has an **Undo** button. (Undoing a finish works for 15 minutes, and not once you've
+  checked something off on the new trip.)
+- **Finish trip** sits right under "Everything's in the cart" when you're done; mid-trip,
+  **Done shopping?** at the top jumps to it.
+- **A trip left open**: if you forget to tap Finish, after 12 hours without activity the old
+  trip no longer blocks anything. Tapping "Running low" on something you bought on it finishes
+  that old trip for you and starts a new one.
 - **Add bar** (bottom of the screen): type and press Enter, or tap a suggestion. Suggestions
   come from everything you've ever added, staples and one-offs. Your Staple / Just this once
   choice stays until you change it.
@@ -35,15 +48,26 @@ the internet with HTTPS.
   and by section, in the order you usually walk them. At a new store of a chain you know
   (another FreshWay), the app guesses from your other FreshWay visits and marks those rows
   "≈ Guess". Items with no known spot come last, grouped by category.
-- **Walking order**: for stores with named sections ("Front", "Back wall"), finishing a trip
-  teaches the app the order you visit them.
+- **Walking order**: the app learns the order you walk each store (aisles and sections) from
+  the order you checked things off on past trips. Every trip "votes" on which place comes
+  before which, newer trips count more, and a small trip can't drag a section past places it
+  never visited. Details and benchmark: ALGORITHMS.md.
 - **Probably running low?** At the top of Pantry, the app suggests staples you usually would
-  have bought again by now. It looks at the days you bought each staple, averages the gaps
-  between them (several purchases on one day count once), and suggests it once that many days
-  have passed since the last one. It needs at least two purchases on different days, skips
-  items already on your trip and one-off items, and ignores undone check-offs. It's an
-  estimate from your habits, not a count of what's in your cupboard. **Add to trip** puts it
-  on your list in one tap.
+  have bought again by now. It looks at the days you bought each staple, takes the gaps
+  between them (several purchases on one day count once), and uses the **middle value of the
+  last 5 gaps** as the usual gap, so one holiday or a next-day top-up doesn't throw it off.
+  It needs at least two purchases on different days, skips items already on your trip, and
+  ignores undone check-offs. It's an estimate from your habits, not a count of what's in your
+  cupboard. **Add to trip** puts it on your list in one tap; **Not yet** hides it for about
+  half its usual gap. An optional checkbox (off by default) adds these to each new trip
+  automatically.
+- **Receipts**: Pantry → **Scan a receipt**. Take a photo; your phone reads the text (the
+  photo is never uploaded). Check each line: the app suggests the general product ("Milk"),
+  you can fix it and add a brand or size. Saving adds the purchases to your history on the
+  receipt's date. The same receipt can't be saved twice, and something you already checked off
+  on a trip that day isn't counted again. Items you buy on 4+ days in 4 months are "frequent":
+  they're suggested like staples and listed under **Your most bought**. You can also type or
+  paste a receipt instead of taking a photo.
 - **Login**: when `APP_PASSWORD` is set (required online), every page asks for that one
   password first. A phone stays logged in for 90 days; **Log out** is at the bottom of Pantry.
 - **Your location** is only used for that one search. It's sent in the request body (never in
@@ -60,7 +84,13 @@ store_finder.py Talking to OpenStreetMap: search, distances, duplicates, cache
 seed.py         Sample data (safe to run more than once)
 templates/      Jinja pages; templates/partials/ are the pieces HTMX swaps in
 static/css/     Small custom CSS (Tailwind itself comes from a CDN)
-static/js/      location.js: the only hand-written JavaScript file (browser location)
+route_order.py  Adaptive walking route (pure Python; see ALGORITHMS.md)
+restock.py      Restock predictions (pure Python; see ALGORITHMS.md)
+receipts.py     Reading receipt text and matching products (pure Python)
+static/js/      app.js (connection errors, focus, Escape), location.js (browser location),
+                receipt.js (reads receipt photos on the phone)
+benchmarks/     Reproducible benchmarks for the route and restock algorithms, with results
+ALGORITHMS.md   How the three algorithms work, why, complexity, limitations, results
 tests/          pytest + Playwright tests
 docs/           Requirements notes used by the testers
 instance/       grocery.db lives here (created automatically, not committed)
@@ -150,7 +180,18 @@ those settings first.
 | `tests/test_aisles.py` | Category guessing, aisle picker, chain guesses, walking order, Trip sorting |
 | `tests/test_nudges.py` | Purchase intervals, "Probably running low?", login and security settings |
 | `tests/test_edge_cases.py` | Attempts to break the app: odd input, double-taps, races |
-| `tests/test_ui.py` | Real browser at phone size (390×844) |
+| `tests/test_route_order.py` | The walking-route algorithm on its own |
+| `tests/test_restock.py` | The restock prediction maths on its own |
+| `tests/test_receipts.py` | Reading receipts (made-up sample receipts), matching, saving, duplicates |
+| `tests/test_swarm_fixes.py` | Bugs found by the "swarm" testers: two phones at once, stale pages, undo |
+| `tests/test_ui.py` | Real browser at phone size (390×844), including scanning a receipt image |
+
+Benchmarks (not tests: they print tables; see ALGORITHMS.md):
+
+```bash
+python benchmarks/route_benchmark.py
+python benchmarks/restock_benchmark.py --database instance/grocery.db   # also tries your real history, read-only
+```
 
 The browser tests load Tailwind and HTMX from the internet, so they need a connection.
 
@@ -347,13 +388,18 @@ then click **Enable** / **Reload**.
 - When a login ends mid-use, the login page doesn't say why ("Enter the app password to continue").
 - With several suggestions, "Probably running low?" pushes the staples list down, and each
   suggested item also appears in the list below with its own "Running low" button.
+- Receipt reading uses the free in-browser reader: crumpled or faded receipts read badly, so
+  every line is checked by you before saving. The abbreviation list is small and US-centric,
+  dates must be month-first, and only English is read. The first scan downloads about 7 MB.
+- The automatic tests scan a clean, made-up receipt image; real receipts haven't been tested.
+- "Already recorded that day" is per item and day: milk from a trip and milk from another
+  store's receipt on the same day count as one purchase.
 - While the aisle panel is open, the "Got …" message briefly covers the "Shopping at" header.
-- "Probably running low?" needs two purchases on different days before it says anything, uses
-  UTC calendar days (a late-evening purchase in the US may count as the next day), and treats
-  every gap the same (one long holiday gap stretches the average until newer purchases balance it).
-- Walking order is learned when you tap **Finish trip**; an undone check-off doesn't count.
-  Whatever section you visit first on a trip counts as "first", so several tiny trips to one
-  section (say, only bread at the checkout) slowly pull it forward. Normal trips pull it back.
+- Undo after Finish trip works for 15 minutes only.
+- "Probably running low?" needs two purchases on different days before it says anything, and
+  uses UTC calendar days (a late-evening purchase in the US may count as the next day).
+- The walking route learns from the order you **tap** items, which is only your walking order
+  if you check things off as you go. It learns only from items with a confirmed spot.
 - Typed aisle numbers must be plain numbers ("12" or "aisle 12"); "-5" or "5.5" are refused.
 - Location only works on HTTPS pages or on the computer running the app (see "On your phone").
 - The store search is only as good as OpenStreetMap: unnamed shops are skipped, and a shop
@@ -373,4 +419,4 @@ then click **Enable** / **Reload**.
 - Tested in Chromium's phone emulation, not yet on a real phone. On iPhones, how a bar fixed to
   the bottom behaves with the keyboard open needs checking on a real device.
 - Screen readers may not announce every feedback message: each one is created fresh inside the
-  updated list rather than in one permanent announcement area.
+  updated list. (Connection problems use one permanent announcement area and are announced.)
