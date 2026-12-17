@@ -8,8 +8,10 @@
             hx-include="#nearby input[name=shown_store_id]"
             method="post" action="{{ url_for('pages.favorite_store', store_id=store.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {# The state this tap wants, so an old page can't undo another phone's star. #}
+        <input type="hidden" name="favorite" value="{{ '0' if store.is_favorite else '1' }}">
         <button type="submit" id="favorite-{{ store.id }}"
-                class="h-11 w-11 rounded-lg text-xl hover:bg-stone-100 {{ 'text-amber-500' if store.is_favorite else 'text-stone-400' }}"
+                class="h-11 w-11 rounded-lg text-xl hover:bg-stone-100 {{ 'text-amber-700' if store.is_favorite else 'text-stone-500' }}"
                 aria-label="{{ 'Remove ' ~ store.name ~ ' from favorites' if store.is_favorite else 'Add ' ~ store.name ~ ' to favorites' }}"
                 aria-pressed="{{ 'true' if store.is_favorite else 'false' }}">{{ '★' if store.is_favorite else '☆' }}</button>
       </form>

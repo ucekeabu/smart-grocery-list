@@ -26,6 +26,8 @@
       {# Every choice below is a submit button: tapping one saves it. #}
       <form hx-post="{{ save_url }}" hx-disabled-elt="find button" method="post" action="{{ save_url }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {# The store this panel is about: if it changes meanwhile, nothing is saved. #}
+        <input type="hidden" name="store_id" value="{{ picker.store.id }}">
 
         {% if picker.current %}
           <div class="mt-3 flex items-center gap-2 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-900">
@@ -91,6 +93,8 @@
       <form hx-post="{{ save_url }}" hx-disabled-elt="find button" method="post" action="{{ save_url }}"
             class="mt-3 flex gap-2">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {# The store this panel is about: if it changes meanwhile, nothing is saved. #}
+        <input type="hidden" name="store_id" value="{{ picker.store.id }}">
         <label class="sr-only" for="typed-location">Another aisle or section</label>
         <input id="typed-location" name="typed_location" maxlength="40" autocomplete="off"
                value="{{ typed_location or '' }}" placeholder="Something else, e.g. Aisle 42 or Bulk bins"

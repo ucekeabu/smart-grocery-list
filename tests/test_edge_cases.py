@@ -71,15 +71,25 @@ def db_file():
 
 @pytest.fixture
 def inject_before_first_flush():
-    """Run `fn(sqlite3_conn)` (and commit) just before the app's first flush.
+    """Run `fn(sqlite3_conn)` (and commit) just before the app's first write.
 
     Simulates another request committing in the gap between the app's
     SELECT and its INSERT -- i.e. a real double-tap race, deterministically.
+
+    Corrected after the swarm tests: this used to fire at the app's first
+    flush. The trip actions now start with a guarded UPDATE that takes
+    the database's write lock before any flush, so a hook at the flush ran
+    INSIDE the app's locked transaction and waited on itself ("database is
+    locked") -- an interleaving no real second request can produce. It now
+    fires just before the first INSERT/UPDATE/DELETE, which is still "between
+    the app's SELECT and its INSERT". The assertions are unchanged.
     """
     state = {"fn": None, "fired": False}
 
-    def hook(session, flush_context, instances):
+    def hook(conn, cursor, statement, parameters, context, executemany):
         if state["fn"] is None or state["fired"]:
+            return
+        if not statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
             return
         state["fired"] = True
         conn = sqlite3.connect(db_file(), timeout=5)
@@ -89,13 +99,13 @@ def inject_before_first_flush():
         finally:
             conn.close()
 
-    event.listen(Session, "before_flush", hook)
+    event.listen(db.engine, "before_cursor_execute", hook)
 
     def arm(fn):
         state["fn"] = fn
 
     yield arm
-    event.remove(Session, "before_flush", hook)
+    event.remove(db.engine, "before_cursor_execute", hook)
 
 
 def assert_no_leak(response):

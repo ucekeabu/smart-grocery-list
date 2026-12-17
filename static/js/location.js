@@ -21,6 +21,10 @@ function showNearbyResult(values) {
   });
 }
 
+// autoPick: true only for "Start trip". After "Change" or "Try again", the
+// list is always shown, because the automatic pick may be what was wrong.
+let autoPick = false;
+
 function findNearbyStores() {
   if (searching) return;
   searching = true;
@@ -43,6 +47,7 @@ function findNearbyStores() {
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
         accuracy: position.coords.accuracy,
+        auto_pick: autoPick ? "1" : "0",
       });
     },
     (error) => {
@@ -71,6 +76,7 @@ document.body.addEventListener("htmx:responseError", showSearchFailed);
 // later, so listen on the whole page rather than on each button).
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-find-nearby]")) {
+    autoPick = false;
     findNearbyStores();
   }
 });
@@ -83,5 +89,6 @@ for (const button of document.querySelectorAll("[data-find-nearby]")) {
 
 // Coming from "Start trip" (?locate=1): search straight away.
 if (nearbyBox.dataset.autoLocate === "1") {
+  autoPick = true;
   findNearbyStores();
 }

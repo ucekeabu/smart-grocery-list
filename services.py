@@ -11,6 +11,7 @@ transaction, so related changes either all happen or none do.
 import re
 import unicodedata
 from contextlib import contextmanager
+from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
 
@@ -67,6 +68,10 @@ class GroceryError(Exception):
     """
 
 
+class ConflictError(GroceryError):
+    """Another request (a double-tap, or a second phone) changed the same data first."""
+
+
 @contextmanager
 def saving_changes(message_if_conflict):
     """Run a block of database changes as one transaction.
@@ -88,7 +93,21 @@ def saving_changes(message_if_conflict):
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
-        raise GroceryError(message_if_conflict)
+        raise ConflictError(message_if_conflict)
+
+
+def retry_once_if_conflict(action):
+    """Run action(); if another phone got there first, run it once more.
+
+    The second run sees what the other phone did (say, Milk is now on the
+    trip) and answers sensibly ("Milk is already on your trip.") instead of
+    showing an error for something that actually worked.
+    """
+    try:
+        return action()
+    except ConflictError:
+        db.session.expire_all()  # forget what we read before; read it fresh
+        return action()
 
 
 class TripAlreadyFinished(Exception):
@@ -173,6 +192,45 @@ def get_or_create_active_trip():
     return trip
 
 
+# A trip with no activity for this long counts as over, even if Finish trip
+# was never tapped (forgetting is easy). Long enough for one shopping run.
+STALE_TRIP_AFTER = timedelta(hours=12)
+
+
+def last_activity(trip):
+    """The latest moment anything happened on this trip."""
+    moments = [trip.started_at]
+    for trip_item in trip.trip_items:
+        moments.append(trip_item.added_at)
+        moments.append(trip_item.checked_at)
+    return max(moment for moment in moments if moment is not None)
+
+
+def trip_is_stale(trip, now=None):
+    """True for a trip left open with nothing happening for STALE_TRIP_AFTER."""
+    now = now or utc_now()
+    return now - last_activity(trip) > STALE_TRIP_AFTER
+
+
+def _finish_old_trip_if_already_bought(item, now=None):
+    """If this item was bought on a trip that was left open for ages, finish
+    that trip first, so the item can go on a new one. Returns a message
+    ("" if nothing was done).
+
+    Without this, forgetting to tap Finish would leave Milk stuck as
+    "bought" forever: it couldn't go back on the list.
+    """
+    trip = get_active_trip()
+    if trip is None:
+        return ""
+    trip_item = find_trip_item(trip, item)
+    if trip_item is None or not trip_item.is_checked or not trip_is_stale(trip, now):
+        return ""
+    started = trip.started_at
+    finish_trip(trip.id, carry_over_unchecked=True, now=now)
+    return f"Finished your trip from {started:%b} {started.day} (it was still open). "
+
+
 def find_trip_item(trip, item):
     """The row for this item on this trip, or None."""
     if trip is None:
@@ -216,8 +274,11 @@ def add_item(raw_name, as_staple, add_to_trip):
     existing one-off item; adding a staple as a one-off never demotes it.
     """
     display_name = clean_display_name(raw_name)
-    messages = []
-
+    note = ""
+    existing = find_item_by_name(display_name)
+    if existing is not None and add_to_trip:
+        note = _finish_old_trip_if_already_bought(existing)
+    messages = [note] if note else []
     with saving_changes(TRY_AGAIN_MESSAGE):
         item = find_item_by_name(display_name)
         if item is None:
@@ -240,16 +301,19 @@ def add_item(raw_name, as_staple, add_to_trip):
         if add_to_trip:
             messages.append(_put_item_on_trip(item))
 
-    return item, " ".join(messages)
+    return item, " ".join(message.strip() for message in messages)
 
 
 def mark_running_low(item_id):
     """Pantry's "Running low" button: put a staple on the active trip."""
     item = get_item(item_id)
+    note = _finish_old_trip_if_already_bought(item)
 
-    with saving_changes(TRY_AGAIN_MESSAGE):
-        message = _put_item_on_trip(item)
-    return message
+    def put_on_trip():
+        with saving_changes(TRY_AGAIN_MESSAGE):
+            return _put_item_on_trip(item)
+
+    return note + retry_once_if_conflict(put_on_trip)
 
 
 # ---------------------------------------------------------------------------
@@ -304,36 +368,77 @@ def _get_editable_trip_item(trip_item_id):
     return trip_item
 
 
+# Two phones can tap at the same moment: one checks Milk off while the
+# other finishes the trip, say. So every change below starts with a GUARDED
+# write: "change this row only if it is still in the state I expect, and
+# still on the active trip". The database answers how many rows changed:
+#   1 -> we won; our transaction now holds the database's write lock, so
+#        nobody else can change the trip until we commit, and anything we
+#        read from here on is up to date.
+#   0 -> another request got there first; _explain_lost_race() says what.
+
+
+def _on_active_trip():
+    """SQL condition: "this trip item belongs to the active trip"."""
+    return TripItem.trip_id.in_(db.select(Trip.id).where(Trip.status == TRIP_ACTIVE))
+
+
+def _explain_lost_race(trip_item_id):
+    """A guarded write changed nothing: find out why.
+
+    Raises a GroceryError if the item is gone or its trip is finished.
+    Otherwise (another tap did the same thing already) returns the item,
+    because the result is what was wanted.
+    """
+    db.session.rollback()
+    db.session.expire_all()
+    trip_item = get_row(TripItem, trip_item_id)
+    if trip_item is None:
+        raise GroceryError("That item is no longer on your trip.")
+    if trip_item.trip.status != TRIP_ACTIVE:
+        raise GroceryError("That trip is already finished.")
+    return trip_item
+
+
 def check_off(trip_item_id, now=None):
     """Mark an item as bought and record the purchase.
 
-    Safe to call twice: a second call changes nothing, and the UNIQUE
-    rule on PurchaseHistory.trip_item_id makes a duplicate purchase
-    impossible even if two requests arrive at the same moment.
+    Safe to call twice, or from two phones at once: only one call can
+    change the row, and the UNIQUE rule on PurchaseHistory.trip_item_id
+    makes a duplicate purchase impossible anyway.
     """
     now = now or utc_now()
-    trip_item = _get_editable_trip_item(trip_item_id)
+    trip_item = _get_editable_trip_item(trip_item_id)  # friendly errors first
     if trip_item.is_checked:
         return trip_item
 
-    trip_item.is_checked = True
-    trip_item.checked_at = now
+    changed = (
+        TripItem.query.filter(
+            TripItem.id == trip_item_id, TripItem.is_checked.is_(False), _on_active_trip()
+        ).update({"is_checked": True, "checked_at": now}, synchronize_session=False)
+    )
+    if changed == 0:
+        return _explain_lost_race(trip_item_id)
+
+    # Read the store only now (see above), so it's the store chosen at this
+    # moment; switching stores later must not change where this was bought.
+    store_id = db.session.execute(
+        db.select(Trip.store_id).where(Trip.id == trip_item.trip_id)
+    ).scalar()
     db.session.add(
         PurchaseHistory(
             item_id=trip_item.item_id,
-            # Remember the store at this moment; switching stores later
-            # must not change where this purchase happened.
-            store_id=trip_item.trip.store_id,
-            trip_item_id=trip_item.id,
+            store_id=store_id,
+            trip_item_id=trip_item_id,
             purchased_at=now,
         )
     )
     try:
         db.session.commit()
     except IntegrityError:
-        # Another request checked it off first. That's fine: the result
-        # is the same, so treat it as success.
+        # Another request recorded this purchase first: same result.
         db.session.rollback()
+    db.session.expire_all()
     return get_row(TripItem, trip_item_id)
 
 
@@ -347,13 +452,17 @@ def undo_check_off(trip_item_id):
     if not trip_item.is_checked:
         return trip_item
 
-    # A bulk delete (rather than session.delete) quietly does nothing if
-    # a second, simultaneous undo already removed the row.
-    PurchaseHistory.query.filter_by(trip_item_id=trip_item.id).delete()
-    trip_item.is_checked = False
-    trip_item.checked_at = None
+    changed = (
+        TripItem.query.filter(
+            TripItem.id == trip_item_id, TripItem.is_checked.is_(True), _on_active_trip()
+        ).update({"is_checked": False, "checked_at": None}, synchronize_session=False)
+    )
+    if changed == 0:
+        return _explain_lost_race(trip_item_id)
+    PurchaseHistory.query.filter_by(trip_item_id=trip_item_id).delete(synchronize_session=False)
     db.session.commit()
-    return trip_item
+    db.session.expire_all()
+    return get_row(TripItem, trip_item_id)
 
 
 def remove_from_trip(trip_item_id):
@@ -362,8 +471,21 @@ def remove_from_trip(trip_item_id):
     if trip_item.is_checked:
         raise GroceryError("Undo the check-off first, then remove it.")
     name = trip_item.item.display_name
-    db.session.delete(trip_item)
+
+    # Only an UNBOUGHT item on the active trip may be deleted: deleting a
+    # bought one would leave its purchase without a way to undo it.
+    deleted = (
+        TripItem.query.filter(
+            TripItem.id == trip_item_id, TripItem.is_checked.is_(False), _on_active_trip()
+        # "fetch": also forget the deleted row in this session's memory.
+        ).delete(synchronize_session="fetch")
+    )
+    if deleted == 0:
+        current = _explain_lost_race(trip_item_id)
+        if current.is_checked:
+            raise GroceryError("Undo the check-off first, then remove it.")
     db.session.commit()
+    db.session.expire_all()
     return name
 
 
@@ -381,28 +503,33 @@ def finish_trip(trip_id, carry_over_unchecked=True, now=None):
     if trip.status == TRIP_COMPLETED:
         return "That trip is already finished."
 
-    unchecked_item_ids = [ti.item_id for ti in trip.trip_items if not ti.is_checked]
-    bought_count = sum(1 for ti in trip.trip_items if ti.is_checked)
     carried_count = 0
-
     try:
         with saving_changes("That trip was already finished."):
-            # Part of the same transaction: if finishing fails, nothing is learned.
+            # Learn the walking order first. It's in the same transaction,
+            # so if the guarded write below finds the trip already finished,
+            # this is undone too: a trip is never learned twice.
             learn_walking_order(trip)
-            # Two steps: save the finish time, then switch the status ONLY IF
-            # the trip is still active in the database. If another tap
-            # finished it a moment ago, that changes 0 rows and everything
-            # above is undone, so a trip is never learned twice. (The status
-            # must also be saved before a new trip is started below: the
-            # "only one active trip" rule would refuse it otherwise.)
-            trip.completed_at = now
-            db.session.flush()
+
+            # Guarded write (see "Two phones can tap..." above): mark
+            # it finished ONLY IF it's still active. If another tap finished
+            # it a moment ago, that changes 0 rows and nothing else happens,
+            # so a trip is never finished or learned twice. (The status must
+            # also be saved before a new trip is started below: the "only
+            # one active trip" rule would refuse it otherwise.)
             finished_now = (
                 Trip.query.filter_by(id=trip.id, status=TRIP_ACTIVE)
-                .update({"status": TRIP_COMPLETED, "completed_at": now})
+                .update({"status": TRIP_COMPLETED, "completed_at": now}, synchronize_session=False)
             )
             if finished_now == 0:
                 raise TripAlreadyFinished()
+
+            # Only now read what was bought: an item checked off on the
+            # other phone a moment ago is included, not carried over.
+            db.session.expire_all()
+            trip = db.session.get(Trip, trip_id)
+            unchecked_item_ids = [ti.item_id for ti in trip.trip_items if not ti.is_checked]
+            bought_count = sum(1 for ti in trip.trip_items if ti.is_checked)
 
             if carry_over_unchecked and unchecked_item_ids:
                 next_trip = Trip(status=TRIP_ACTIVE, started_at=now)
@@ -431,10 +558,16 @@ def _trip_status_by_item_id():
     trip = get_active_trip()
     if trip is None:
         return {}
-    return {
-        trip_item.item_id: "bought" if trip_item.is_checked else "needed"
-        for trip_item in trip.trip_items
-    }
+    # On a trip left open for ages, "bought" is old news: Pantry should
+    # offer "Running low" again (see _finish_old_trip_if_already_bought).
+    stale = trip_is_stale(trip)
+    statuses = {}
+    for trip_item in trip.trip_items:
+        if not trip_item.is_checked:
+            statuses[trip_item.item_id] = "needed"
+        elif not stale:
+            statuses[trip_item.item_id] = "bought"
+    return statuses
 
 
 def get_pantry_rows():
@@ -801,10 +934,15 @@ def choose_store_for_trip(store_id, now=None):
     return store
 
 
-def toggle_favorite(store_id):
-    """Star or un-star a store. Returns the store."""
+def toggle_favorite(store_id, wanted=None):
+    """Star or un-star a store. Returns the store.
+
+    wanted=True/False sets that state; None flips it. The page sends the
+    state it wants, so an out-of-date page tapping "add" can't un-star a
+    store that another phone starred meanwhile.
+    """
     store = get_store(store_id)
-    store.is_favorite = not store.is_favorite
+    store.is_favorite = (not store.is_favorite) if wanted is None else wanted
     db.session.commit()
     return store
 
@@ -851,7 +989,7 @@ def saved_store_ids_listed():
     return {store.id for store in lists["favorites"] + lists["recent"]}
 
 
-def locate_store(latitude, longitude, accuracy_meters):
+def locate_store(latitude, longitude, accuracy_meters, allow_auto_pick=True):
     """Search near my location, picking a store automatically if it's clear.
 
     Returns (chosen_store, nearby_rows):
@@ -860,6 +998,8 @@ def locate_store(latitude, longitude, accuracy_meters):
     Raises store_finder.StoreLookupError if the search itself failed.
 
     My coordinates are only passed along to the search, never saved.
+    allow_auto_pick=False always returns the list: used when I asked to
+    change store, because the automatic pick may be exactly what was wrong.
     """
     try:
         latitude, longitude = float(latitude), float(longitude)
@@ -873,7 +1013,7 @@ def locate_store(latitude, longitude, accuracy_meters):
         accuracy_meters = None  # Unknown accuracy: never pick automatically.
 
     nearby = store_finder.find_nearby_stores(latitude, longitude)
-    best = store_finder.choose_store_automatically(nearby, accuracy_meters)
+    best = store_finder.choose_store_automatically(nearby, accuracy_meters) if allow_auto_pick else None
     if best is not None:
         store = pick_nearby_store(
             best["osm_id"], best["name"], best["chain_name"], best["address"],
@@ -1427,12 +1567,19 @@ def aisle_picker(trip_item_id):
 
 
 def save_location_from_picker(trip_item_id, aisle_number=None, section_label=None, typed_text=None,
-                              clear=False, now=None):
-    """Save (or clear) what I chose in the aisle picker. Returns a message."""
+                              clear=False, now=None, picker_store_id=None):
+    """Save (or clear) what I chose in the aisle picker. Returns a message.
+
+    picker_store_id: the store the panel named when it opened. If the
+    trip's store changed since (on another phone), nothing is saved: the
+    aisle I picked was for the other store.
+    """
     trip_item = _get_editable_trip_item(trip_item_id)
     store = store_for_aisles(trip_item)
     if store is None:
         raise GroceryError("Choose a store first, then you can save where things are.")
+    if picker_store_id not in (None, "") and str(picker_store_id) != str(store.id):
+        raise GroceryError(f"The store changed to {store.name} since this opened. Nothing was saved.")
     name = trip_item.item.display_name
     if clear:
         clear_item_location(store.id, trip_item.item_id)

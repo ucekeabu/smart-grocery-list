@@ -437,7 +437,8 @@ def nearby_stores():
 
     try:
         chosen, nearby = services.locate_store(
-            request.form.get("latitude"), request.form.get("longitude"), request.form.get("accuracy")
+            request.form.get("latitude"), request.form.get("longitude"), request.form.get("accuracy"),
+            allow_auto_pick=request.form.get("auto_pick") != "0",
         )
     except store_finder.StoreLookupError as failure:
         return render_template("partials/nearby_stores.html", lookup_error=str(failure))
@@ -478,7 +479,8 @@ def add_manual_store():
 
 @pages.post("/stores/<int:store_id>/favorite")
 def favorite_store(store_id):
-    store = services.toggle_favorite(store_id)
+    wanted = {"1": True, "0": False}.get(request.form.get("favorite"))
+    store = services.toggle_favorite(store_id, wanted)
     word = "Added to" if store.is_favorite else "Removed from"
     message = f"{word} favorites: {store.name}."
     if not is_htmx_request():
@@ -584,6 +586,7 @@ def save_aisle(trip_item_id):
             section_label=form.get("section_label"),
             typed_text=form.get("typed_location"),
             clear=form.get("clear") == "1",
+            picker_store_id=form.get("store_id"),
         )
     except services.GroceryError as problem:
         # Keep the picker open with what I typed, so I can fix it.
