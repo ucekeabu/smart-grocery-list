@@ -35,6 +35,7 @@ async function readPhoto() {
     statusLine.textContent = "Done. Check the text if you like, then tap Review.";
     textBox.focus();
   } catch (problem) {
+    console.error(problem);  // details for whoever debugs it; the message below is for me
     statusLine.textContent = "Couldn't read that photo. Try a sharper, flatter photo, or type the items in the box.";
   } finally {
     if (worker) await worker.terminate();

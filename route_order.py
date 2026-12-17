@@ -24,8 +24,9 @@ The idea, in three steps:
 Finding the order that breaks the fewest votes exactly is a hard problem
 ("minimum feedback arc set"), so step 3 uses two simple, deterministic
 passes instead: insert places one at a time where they break the fewest
-votes, then swap neighbours while that helps. For the 5-40 places of a
-real store this finds the best order in practice, and it's fast.
+votes, then swap neighbours while that helps. That isn't guaranteed to
+find the very best order, but on small random examples it usually does
+(the benchmark checks it against trying every order), and it's fast.
 
 Places are any hashable, sortable values; services.py uses tuples such
 as ("aisle", 3) and ("section", "back wall").
@@ -125,7 +126,10 @@ def best_order(places, votes, guess=None):
         cheapest = min(costs)
         # Still tied: the LAST cheapest position, so a place nothing is
         # known about goes after the places that are known.
-        position = len(costs) - 1 - costs[::-1].index(cheapest)
+        position = 0
+        for candidate, cost in enumerate(costs):
+            if cost == cheapest:
+                position = candidate
         order.insert(position, place)
 
     # Then swap neighbours whenever the votes say they're the wrong way

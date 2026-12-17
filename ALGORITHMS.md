@@ -52,7 +52,9 @@ sections it never visited.
 3. **Newer trips count more.** The newest trip's votes weigh 1, the one before 0.9, then 0.81
    and so on (`RECENCY_FADE = 0.9`). Stores get rearranged, and old trips slowly fade.
 4. **Find the order that agrees with the most votes.** Doing this perfectly is a known hard
-   problem (the *minimum feedback arc set*), so the code uses two simple passes:
+   problem (the *minimum feedback arc set*), so the code uses two simple passes. They don't
+   always find the very best order (see "Exact check" below), but they're fast and always give
+   the same answer:
    - **Insert:** put places in one at a time, each at the position that breaks the fewest
      votes.
    - **Swap:** swap neighbours while the votes say they're the wrong way round.
@@ -114,12 +116,15 @@ With *T* trips (at most 30), *k* places per trip and *n* places in the store:
 
 - **Counting votes:** O(*T·k²*) time.
 - **Insertion:** O(*n³*). Each of *n* places tries *n* positions, and each costs O(*n*).
-- **Each swap pass:** O(*n²*). Every swap strictly lowers the broken votes, so the passes
-  always stop.
+- **Each swap pass:** O(*n*) neighbour comparisons. Every swap strictly lowers the broken
+  votes, so the passes always stop, but how many passes it takes isn't bounded here; on the
+  benchmark it's a handful.
 - **Space:** O(*n²*) for the votes.
 
 A real store has roughly 5–40 places, so this is at most a few tens of thousands of steps per
-page.
+page. It's worked out again on every Trip update, so it gets slow with hundreds of places: the
+breaker tester measured about 1 second for the Trip page with 300 places, and 3 seconds with
+500.
 
 ### Benchmark
 
@@ -166,6 +171,17 @@ shortest-path optimisation is claimed.
 
 0.9 gives up very little when the store stays the same and adapts much better when it changes.
 
+**Fair check.** The fade was chosen looking at the first 20 simulated shoppers. The benchmark
+also re-runs every layout on 20 fresh shoppers that played no part in choosing it. Adaptive
+(0.9) scores 97.8%, 95.0%, 98.9% and 79.6% on layouts A–D there, almost the same as above, so
+the choice isn't a lucky fit.
+
+**Exact check.** On 300 random small cases (4–7 places, with deliberately contradictory trips;
+not a store layout), the two quick passes were compared with trying every possible order.
+They found an order as good as the best one in **230 of 300 cases (77%)**. In the other 70 they
+broke on average 0.65 more vote weight than the best order. Real trips at one store mostly
+agree with each other, so they're easier than these random cases.
+
 ### Limitations
 
 - **Only places with a confirmed spot count.** Items you always skip in the aisle picker don't
@@ -174,6 +190,7 @@ shortest-path optimisation is claimed.
   checkout, the app learns the order you tapped them.
 - **The benchmark layouts are synthetic**, and the noise model is simple. The numbers compare
   the methods with each other; they aren't a promise about a particular store.
+- **The quick search isn't exact** (77% exact on hard random cases, above).
 - **No real distances.** The app knows *order*, not where things physically are.
 
 ---
@@ -216,8 +233,8 @@ With fewer than 2 purchase days there is no gap, so there's **no prediction**.
 the purchases before it**. It never uses future information. It then measures how many days
 the prediction was off; MAE is the mean absolute error, in days.
 
-The test covers 6 **simulated** habits, with 50 items × 30 purchases each, which gives 1,450
-predictions per habit.
+The test covers 6 **simulated** habits, with 50 items × 31 purchase days (30 gaps) each, which
+gives 1,450 predictions per habit.
 
 | Habit (simulated) | Mean | Median | Weighted | **Recent median** |
 |---|---|---|---|---|
@@ -227,7 +244,8 @@ predictions per habit.
 | Habit change: every 14 days, then every 7 | 2.94 | 3.68 | **1.19** | 1.43 |
 | Weekly with next-day top-ups | 1.59 | **1.47** | 1.80 | 1.50 |
 | Irregular, 3–14 days | **3.20** | 3.30 | 3.42 | 3.53 |
-| **Average of the six** | 2.04 | 2.02 | 1.88 | **1.74** |
+| **Average of the six** | 2.039 | 2.025 | 1.874 | **1.747** |
+| *Fair check: fresh items (seeds 50–99)* | 1.986 | 1.997 | 1.856 | **1.707** |
 
 *MAE in days, lower is better.*
 
@@ -236,7 +254,9 @@ Notes on the results:
 - **No single method wins everywhere.** The median is best when odd gaps happen, but it's the
   worst after a change of habit. The weighted average is best after a change of habit, but a
   holiday throws it off.
-- **The recent median has the lowest average error.** It's never more than 0.33 days behind
+- **The recent median has the lowest average error**, and still does on 50 fresh simulated
+  items per habit that played no part in choosing it (the "Fair check" row; the benchmark
+  computes both averages itself). It's never more than 0.33 days behind
   the best method on any habit. It's also as simple to explain as the median, so it's the
   default (`DEFAULT_METHOD` in `restock.py`).
 - **Weekly and monthly give the same numbers.** The ±1-day jitter is identical, and the error
@@ -272,7 +292,7 @@ With *P* purchases in total:
 
 - **Reading them:** O(*P*).
 - **Sorting each item's days:** O(*p log p*).
-- **The usual gap:** O(1), because it only looks at the last 5 gaps.
+- **The usual gap:** O(*p*) to list the gaps, then the median of at most 5 of them.
 - **Space:** O(*P*).
 
 ### Limitations
@@ -282,7 +302,8 @@ With *P* purchases in total:
 - **A receipt you never scan, or an item you never check off, looks like a longer gap.**
 - **"Days" are UTC calendar days**, so late-evening purchases can fall on the next day.
 - **The benchmark habits are simulated.** Your real data may behave differently; re-run the
-  benchmark on it later.
+  benchmark on it later. Same-day repeats aren't simulated, because they're merged into one
+  day before any method sees them.
 
 ---
 
@@ -293,6 +314,10 @@ With *P* purchases in total:
 1. **On the phone:**
    - Tesseract.js (version 7.0.0, pinned) reads the photo inside the browser.
    - **The photo is never uploaded.** The text appears in a box you can check.
+   - The reader's code comes from a CDN (jsDelivr), pinned to exact versions; only its main
+     file can be checked with an integrity hash. A browser rule (`Content-Security-Policy:
+     connect-src`) lets the page send data only to the app itself and to that CDN, so even
+     changed reader code couldn't send the photo anywhere else.
    - The reading engine and English data are about 7 MB. They download once, on the first
      scan.
 2. **Review (server, nothing saved yet):** `services.review_receipt` turns the text into rows.
@@ -308,7 +333,7 @@ GV 2% MLK GAL     007874235186 F   3.48 N
 |---|---|---|
 | Is it a product? | Ends in a price; no word like TOTAL, TAX, VISA, CHANGE, COUPON | yes |
 | Remove the price and tax letter | `3.48 N` | `GV 2% MLK GAL 007874235186 F` |
-| Remove codes and tax flags | 5+ digit numbers, a lone F/N/T/X/B at the end | `GV 2% MLK GAL` *(kept as the original wording)* |
+| Remove codes and tax flags | 5+ digit numbers, and a single letter right after one | `GV 2% MLK GAL` *(saved as the line's wording)* |
 | Words, abbreviations, sizes | MLK→milk; GAL is a size word, so it's dropped | `gv milk` |
 | Match | Share of the item name's words found: "Milk" = 1/1 | **Milk** (needs ≥ 0.6) |
 
@@ -322,10 +347,12 @@ GV 2% MLK GAL     007874235186 F   3.48 N
   2. Otherwise the best word match, with ties going to a staple, then to the longer name, then
      A–Z.
   3. With no good match, a tidy generic guess is offered ("ORG GRK YOG" → "Organic greek
-     yogurt").
+     yogurt"). If some words were recognised abbreviations, only those are used, because the
+     rest are usually brands: "GV 2% MLK GAL" → "Milk", not "Gv milk".
 - **Generic names:**
   - The purchase is saved against the **generic item** (Milk). Your optional brand or size goes
-    in `ReceiptLine.detail`, and the receipt's own wording in `ReceiptLine.raw_text`.
+    in `ReceiptLine.detail`, and the receipt's wording in `ReceiptLine.raw_text`: the line as
+    read, without its price, codes and tax letters.
   - So Great Value milk and Horizon milk both count towards Milk's rhythm and aisle, and its
     history isn't split.
   - To keep a real difference, type a different name ("Oat milk").
@@ -338,6 +365,15 @@ GV 2% MLK GAL     007874235186 F   3.48 N
   - that item **already has a purchase that day**, for example because you checked it off on
     a trip;
   - or it appears twice on one receipt.
+- **"That day" across time zones.** The receipt shows your local date, but check-offs are saved
+  in UTC, and the app doesn't know your time zone. So a check-off counts as "that day" if it was
+  that date anywhere on Earth: from 14 hours before the date starts in UTC to 12 hours after it
+  ends. An 8 pm check-off in New York (1 am UTC the next day) then matches its receipt.
+- **Either order works.** Receipt first, then checking the item off on a trip that day, links
+  the check-off to the receipt's purchase instead of adding a second one. Undoing a check-off
+  that a saved receipt confirms keeps the purchase.
+- **A wrong receipt can be undone.** Saving shows an **Undo** button, which removes the receipt
+  and the purchases it added; purchases that were already there stay.
 - **The same receipt twice is refused.** A fingerprint of its date, store and lines is unique
   in the database, and it ignores line order and spacing.
 - **Receipt purchases are ordinary purchases**, so restocking uses them straight away.
@@ -351,7 +387,8 @@ GV 2% MLK GAL     007874235186 F   3.48 N
 With *L* receipt lines, *I* items and *w* words per line:
 
 - **Matching:** O(*L·I·w*). Wording look-ups use a unique index.
-- **Duplicate checks:** one indexed query per line, plus one for the fingerprint.
+- **Duplicate checks:** one query per line, using the purchase index on (item, time), plus
+  one for the fingerprint.
 
 ### Limitations
 
@@ -361,6 +398,9 @@ With *L* receipt lines, *I* items and *w* words per line:
   correcting them teaches the app that exact wording, but no general rule.
 - **Only English is read**, and only US-style dates (month first).
 - **"Already bought that day" is per item and day.** Buying milk on a trip and again at
-  another store the same day is recorded once.
+  another store the same day is recorded once. Because of the time-zone window, milk checked
+  off late one evening and scanned on a receipt dated the next day also counts once.
+- **Only the first 80 product lines** of a receipt are shown; the review says how many were
+  left out.
 - **The automatic browser test uses a clean, made-up receipt image.** It shows the whole path
   works, not how well real receipts are read.

@@ -35,7 +35,7 @@
         <input type="hidden" name="store_id" value="{{ picker.store.id }}">
         <label class="sr-only" for="typed-location">Another aisle or section</label>
         <input id="typed-location" name="typed_location" maxlength="40" autocomplete="off"
-               value="{{ typed_location or '' }}" placeholder="Something else, e.g. Aisle 42 or Bulk bins"
+               value="{{ typed_location or '' }}" placeholder="Other spot, e.g. Aisle 42"
                class="h-11 min-w-0 flex-1 rounded-lg border border-stone-500 px-3 text-base">
         <button type="submit" class="h-11 shrink-0 rounded-lg bg-green-700 px-4 font-semibold text-white hover:bg-green-800">Save</button>
       </form>

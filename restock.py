@@ -7,7 +7,7 @@ benchmarks/restock_benchmark.py). services.py feeds it purchase dates.
 How it works:
 1. Take the DAYS I bought the item on (two purchases on one day = one day).
 2. Work out the gaps between consecutive days, e.g. 7, 6, 8, 21, 7.
-3. Turn the gaps into one "usual gap". Three ways are compared:
+3. Turn the gaps into one "usual gap". Four ways are compared:
    - mean:     the plain average. One holiday (that 21) pulls it up for good.
    - median:   the middle gap when sorted. Ignores a few odd gaps, but
                needs several gaps before it notices a change of habit.
@@ -83,8 +83,8 @@ METHODS = {
 }
 
 # Chosen with benchmarks/restock_benchmark.py (see ALGORITHMS.md).
-# Lowest average error over all the simulated habits (1.74 days), and close
-# to the best on each one.
+# Lowest average error over all the simulated habits (about 1.75 days),
+# and close to the best on each one.
 DEFAULT_METHOD = "recent median"
 
 

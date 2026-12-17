@@ -12,24 +12,37 @@
     <span aria-hidden="true">🧾</span> Scan a receipt · most bought
   </a>
 
+  {# Optional, off by default: start each new trip with what's probably
+     running low already on it. A macro, because it's shown in two places. #}
+  {% macro auto_add_form() %}
+  <form hx-post="{{ url_for('pages.auto_add_setting') }}" hx-trigger="change"
+        method="post" action="{{ url_for('pages.auto_add_setting') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="mb-1 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-amber-950">
+      <input type="checkbox" name="auto_add" value="1" class="h-5 w-5 accent-green-700" {% if auto_add_due %}checked{% endif %}>
+      Add these to each new trip automatically
+    </label>
+    <noscript><button type="submit" class="h-11 rounded-lg border px-3 text-sm">Save</button></noscript>
+  </form>
+  {% endmacro %}
+
   {# Smart nudges: staples it's been a while since buying. Estimates only,
      so the wording says "probably". Hidden when there's nothing to suggest. #}
+  {% if not restock_suggestions and auto_add_due %}
+    {# Nothing is due, but the setting is on: keep the switch here, so it
+       can always be turned off again. #}
+    <div class="mb-5 rounded-xl border border-stone-200 bg-white px-3 pt-2">
+      <p class="text-sm text-stone-600">Nothing seems to be running low right now.</p>
+      {{ auto_add_form() }}
+    </div>
+  {% endif %}
   {% if restock_suggestions %}
     <section aria-labelledby="restock-title" class="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-3">
       <h2 id="restock-title" class="mb-1 flex items-center gap-2 font-semibold text-amber-950">
         <span aria-hidden="true">⏰</span> Probably running low?
       </h2>
       <p class="mb-2 text-sm text-amber-900">Based on how often you usually buy these.</p>
-      {# Optional, off by default: start each new trip with these already on it. #}
-      <form hx-post="{{ url_for('pages.auto_add_setting') }}" hx-trigger="change"
-            method="post" action="{{ url_for('pages.auto_add_setting') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <label class="mb-1 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-amber-950">
-          <input type="checkbox" name="auto_add" value="1" class="h-5 w-5 accent-green-700" {% if auto_add_due %}checked{% endif %}>
-          Add these to each new trip automatically
-        </label>
-        <noscript><button type="submit" class="h-11 rounded-lg border px-3 text-sm">Save</button></noscript>
-      </form>
+      {{ auto_add_form() }}
       <ul class="divide-y divide-amber-200">
         {% for suggestion in restock_suggestions %}
           {% set item = suggestion.item %}

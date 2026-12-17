@@ -14,6 +14,11 @@ the average of |predicted gap - actual gap|.
 The shopping histories are SIMULATED (fixed random seeds, so every run
 prints the same numbers) and labelled by the habit they imitate. A real
 history can be added with --database PATH: the file is opened read-only.
+
+The app's settings (DEFAULT_METHOD, the 5 gaps of "recent median") were
+chosen looking at seeds 0-49. So the last table re-runs everything on
+seeds 50-99, which played no part in choosing: a fair check that the
+choice wasn't just a lucky fit to the first histories.
 """
 
 import argparse
@@ -40,39 +45,40 @@ def weighted_median_gap(gaps):
 
 METHODS = {**APP_METHODS, "weighted median (not used)": weighted_median_gap}
 
-SEEDS = range(50)
-PURCHASES = 30
+SEEDS = range(50)            # used when choosing the app's settings
+FRESH_SEEDS = range(50, 100)  # not used when choosing: the fair check
+GAPS = 30                    # gaps per simulated item, so 31 purchase days
 START = date(2025, 1, 1)
 
 
 def steady(rng, every):
-    return [every + rng.choice([-1, 0, 0, 1]) for _ in range(PURCHASES)]
+    return [every + rng.choice([-1, 0, 0, 1]) for _ in range(GAPS)]
 
 
 def with_holidays(rng, every):
     """Usually `every` days, but about 1 gap in 8 is a holiday (3x longer)."""
     return [every * 3 if rng.random() < 0.125 else every + rng.choice([-1, 0, 1])
-            for _ in range(PURCHASES)]
+            for _ in range(GAPS)]
 
 
 def habit_change(rng):
     """Every 14 days, then from purchase 15 on, every 7 (a new baby, say)."""
-    return [(14 if i < 15 else 7) + rng.choice([-1, 0, 1]) for i in range(PURCHASES)]
+    return [(14 if i < 15 else 7) + rng.choice([-1, 0, 1]) for i in range(GAPS)]
 
 
 def top_ups(rng):
     """Weekly, but sometimes buying again the next day (a top-up)."""
     gaps = []
-    for _ in range(PURCHASES):
+    for _ in range(GAPS):
         if rng.random() < 0.15:
             gaps.extend([1, 6])
         else:
             gaps.append(7 + rng.choice([-1, 0, 1]))
-    return gaps[:PURCHASES]
+    return gaps[:GAPS]
 
 
 def irregular(rng):
-    return [rng.randint(3, 14) for _ in range(PURCHASES)]
+    return [rng.randint(3, 14) for _ in range(GAPS)]
 
 
 HABITS = {
@@ -104,14 +110,41 @@ def errors_for(days):
     return errors
 
 
+def mae(values):
+    return sum(values) / len(values)
+
+
 def print_table(title, all_errors, note):
     print(f"### {title}\n")
     print("| Method | MAE (days) |")
     print("|---|---|")
     for method in METHODS:
-        values = all_errors[method]
-        print(f"| {method} | {sum(values) / len(values):.2f} |")
+        print(f"| {method} | {mae(all_errors[method]):.2f} |")
     print(f"\n({note})\n")
+
+
+def errors_by_habit(seeds):
+    """{habit: {method: [errors]}} for these simulated items."""
+    results = {}
+    for title, make_gaps in HABITS.items():
+        all_errors = {method: [] for method in METHODS}
+        for seed in seeds:
+            days = days_from_gaps(make_gaps(random.Random(seed)))
+            for method, values in errors_for(days).items():
+                all_errors[method].extend(values)
+        results[title] = all_errors
+    return results
+
+
+def print_average_table(title, results):
+    """The average of each habit's MAE (every habit counts the same)."""
+    print(f"### {title}\n")
+    print("| Method | Average MAE over the habits (days) |")
+    print("|---|---|")
+    for method in METHODS:
+        per_habit = [mae(errors[method]) for errors in results.values()]
+        print(f"| {method} | {sum(per_habit) / len(per_habit):.3f} |")
+    print()
 
 
 def real_history(path):
@@ -135,15 +168,13 @@ def main():
     parser.add_argument("--database", help="also test on the purchases in this grocery.db (read-only)")
     arguments = parser.parse_args()
 
-    print(f"{len(SEEDS)} simulated items per habit, {PURCHASES} purchases each; "
+    print(f"{len(SEEDS)} simulated items per habit, {GAPS + 1} purchase days each; "
           "every prediction uses only earlier purchases.\n")
-    for title, make_gaps in HABITS.items():
-        all_errors = {method: [] for method in METHODS}
-        for seed in SEEDS:
-            days = days_from_gaps(make_gaps(random.Random(seed)))
-            for method, values in errors_for(days).items():
-                all_errors[method].extend(values)
+    results = errors_by_habit(SEEDS)
+    for title, all_errors in results.items():
         print_table(title, all_errors, f"{len(all_errors['mean'])} predictions")
+    print_average_table("Average over the six habits (seeds 0-49)", results)
+    print_average_table("Fair check: average on fresh seeds 50-99", errors_by_habit(FRESH_SEEDS))
 
     if arguments.database:
         histories = real_history(arguments.database)

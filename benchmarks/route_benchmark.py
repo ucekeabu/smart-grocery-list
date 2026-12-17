@@ -26,20 +26,22 @@ Methods compared:
                more, static order only settles ties).
 """
 
+import itertools
 import os
 import random
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from route_order import first_visits, learn_route  # noqa: E402
+from route_order import best_order, broken_votes, count_votes, first_visits, learn_route  # noqa: E402
 
 # The usual category order, as in services.CATEGORIES. Copied so the
 # benchmark doesn't need Flask or a database.
 CATEGORY_ORDER = ["Produce", "Dairy", "Meat", "Frozen", "Bakery", "Pantry",
                   "Snacks", "Drinks", "Household", "Personal Care", "Other"]
 
-SEEDS = range(20)          # 20 simulated shoppers per layout
+SEEDS = range(20)          # 20 simulated shoppers per layout (used to choose the fade)
+FRESH_SEEDS = range(20, 40)  # not used when choosing: the fair check
 TRIPS_PER_SHOPPER = 40
 FIRST_TESTED_TRIP = 3      # predictions start once 3 trips are known
 
@@ -188,10 +190,10 @@ def predict(method, past_trips, needed, all_places, rng):
     return [place for place in route if place in needed]
 
 
-def run_layout(true_route_for_trip):
+def run_layout(true_route_for_trip, seeds=SEEDS):
     """Chronological test: predict trip t's order using ONLY trips before t."""
     totals = {method: {"right": 0, "pairs": 0, "backs": 0, "extra": 0, "lists": 0} for method in METHODS}
-    for seed in SEEDS:
+    for seed in seeds:
         rng = random.Random(seed)
         shuffle_rng = random.Random(1000 + seed)
         past = []
@@ -229,6 +231,44 @@ def main():
             print(f"| {method} | {accuracy:.1f}% | {result['backs'] / result['lists']:.2f} "
                   f"| {result['extra'] / result['lists']:.1f} |")
         print(f"\n({totals['static']['lists']} lists tested)\n")
+
+    print("### Fair check: pairs in right order on fresh shoppers (seeds 20-39)\n")
+    print("The fade (0.9) was chosen looking at seeds 0-19; these shoppers played no part.\n")
+    print("| Layout | " + " | ".join(METHODS) + " |")
+    print("|---|" + "---|" * len(METHODS))
+    for name, route_for_trip in layouts:
+        totals = run_layout(route_for_trip, FRESH_SEEDS)
+        cells = [f"{100 * totals[m]['right'] / totals[m]['pairs']:.1f}%" for m in METHODS]
+        print(f"| {name.split('.')[0]} | " + " | ".join(cells) + " |")
+    print()
+    print_exact_check()
+
+
+def print_exact_check(cases=300):
+    """How often best_order's two quick passes find the order that breaks
+    the fewest votes, checked by trying EVERY order (possible only for a
+    few places: 7 places = 5,040 orders)."""
+    rng = random.Random(7)
+    best_found = 0
+    extra_when_not = []
+    for _ in range(cases):
+        places = [f"P{n}" for n in range(rng.randint(4, 7))]
+        # 3-8 random, partly contradictory trips over some of the places.
+        trips = [rng.sample(places, rng.randint(2, len(places))) for _ in range(rng.randint(3, 8))]
+        votes = count_votes(trips)
+        quick = broken_votes(best_order(places, votes), votes)
+        exact = min(broken_votes(list(order), votes) for order in itertools.permutations(places))
+        if quick <= exact + 1e-9:
+            best_found += 1
+        else:
+            extra_when_not.append(quick - exact)
+    print("### Exact check of the quick search (random small cases, not a store layout)\n")
+    print(f"In {best_found} of {cases} random cases with 4-7 places, best_order found an order "
+          "breaking as few votes as the best possible one (found by trying every order).")
+    if extra_when_not:
+        print(f"In the other {len(extra_when_not)}, it broke on average "
+              f"{sum(extra_when_not) / len(extra_when_not):.2f} more vote weight than the best.")
+    print()
 
 
 if __name__ == "__main__":

@@ -177,3 +177,11 @@ html {
   scroll-padding-top: 3rem;
   scroll-padding-bottom: calc(var(--bottom-stack) + var(--safe-bottom) + 1rem);
 }
+/* The per-page sizes above are set on <body>, but scroll padding belongs to
+   <html>, which can't see them: so repeat them here. */
+html:has(body.page-pantry) {
+  --bottom-stack: 14rem;
+}
+html:has(body.no-add-bar) {
+  --bottom-stack: var(--tabs-height);
+}

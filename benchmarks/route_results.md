@@ -52,3 +52,19 @@
 
 (664 lists tested)
 
+### Fair check: pairs in right order on fresh shoppers (seeds 20-39)
+
+The fade (0.9) was chosen looking at seeds 0-19; these shoppers played no part.
+
+| Layout | unordered | static | running avg | adaptive (fade 1.0) | adaptive (fade 0.9) | adaptive (fade 0.7) |
+|---|---|---|---|---|---|---|
+| A | 49.6% | 78.8% | 93.2% | 98.1% | 97.8% | 96.2% |
+| B | 50.2% | 23.2% | 29.0% | 95.0% | 95.0% | 93.7% |
+| C | 49.7% | 44.3% | 96.1% | 98.9% | 98.9% | 97.4% |
+| D | 49.7% | 53.0% | 53.2% | 59.4% | 79.6% | 85.3% |
+
+### Exact check of the quick search (random small cases, not a store layout)
+
+In 230 of 300 random cases with 4-7 places, best_order found an order breaking as few votes as the best possible one (found by trying every order).
+In the other 70, it broke on average 0.65 more vote weight than the best.
+

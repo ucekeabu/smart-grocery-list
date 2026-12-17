@@ -1,4 +1,4 @@
-50 simulated items per habit, 30 purchases each; every prediction uses only earlier purchases.
+50 simulated items per habit, 31 purchase days each; every prediction uses only earlier purchases.
 
 ### Steady weekly (simulated)
 
@@ -72,7 +72,23 @@
 
 (1450 predictions)
 
-### Real purchase history
+### Average over the six habits (seeds 0-49)
 
-No predictions possible: 7 items, at most 1 distinct purchase day(s) each. A prediction needs at least 3 days for one item.
+| Method | Average MAE over the habits (days) |
+|---|---|
+| mean | 2.039 |
+| median | 2.025 |
+| weighted | 1.874 |
+| recent median | 1.747 |
+| weighted median (not used) | 1.832 |
+
+### Fair check: average on fresh seeds 50-99
+
+| Method | Average MAE over the habits (days) |
+|---|---|
+| mean | 1.986 |
+| median | 1.997 |
+| weighted | 1.856 |
+| recent median | 1.707 |
+| weighted median (not used) | 1.778 |
 

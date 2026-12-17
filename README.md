@@ -21,7 +21,8 @@ restocking and receipts, with benchmark results and examples you can work throug
   new staple on your list.
 - **Undo instead of "Are you sure?"**: after removing something, or finishing a trip, the
   message has an **Undo** button. (Undoing a finish works for 15 minutes, and not once you've
-  checked something off on the new trip.)
+  checked something off on the new trip, finished another trip, or added something you'd
+  bought on it again.) Saving a receipt has an Undo too.
 - **Finish trip** sits right under "Everything's in the cart" when you're done; mid-trip,
   **Done shopping?** at the top jumps to it.
 - **A trip left open**: if you forget to tap Finish, after 12 hours without activity the old
@@ -184,6 +185,8 @@ those settings first.
 | `tests/test_restock.py` | The restock prediction maths on its own |
 | `tests/test_receipts.py` | Reading receipts (made-up sample receipts), matching, saving, duplicates |
 | `tests/test_swarm_fixes.py` | Bugs found by the "swarm" testers: two phones at once, stale pages, undo |
+| `tests/test_mvp_unit.py`, `test_mvp_breaker.py`, `test_mvp_ui.py` | The MVP round's independent testers (logic, attacks, browser) |
+| `tests/test_mvp_fixes.py` | Regression tests for the MVP code review's findings |
 | `tests/test_ui.py` | Real browser at phone size (390×844), including scanning a receipt image |
 
 Benchmarks (not tests: they print tables; see ALGORITHMS.md):
@@ -393,9 +396,16 @@ then click **Enable** / **Reload**.
   dates must be month-first, and only English is read. The first scan downloads about 7 MB.
 - The automatic tests scan a clean, made-up receipt image; real receipts haven't been tested.
 - "Already recorded that day" is per item and day: milk from a trip and milk from another
-  store's receipt on the same day count as one purchase.
+  store's receipt on the same day count as one purchase. The app doesn't know your time zone,
+  so a trip check-off late one evening and a receipt dated the next day may also count once.
 - While the aisle panel is open, the "Got …" message briefly covers the "Shopping at" header.
-- Undo after Finish trip works for 15 minutes only.
+- Undo after Finish trip works for 15 minutes only. Undo needs JavaScript: without it, the
+  action still works but no Undo button is shown.
+- On very small phones (320 px wide) the add bar, "Add to trip too" and the tabs take about 40%
+  of the Pantry screen, and the aisle panel leaves little of the list visible. (Layout is being
+  redesigned separately.)
+- The Trip page re-works the walking route on every update: fine for a real store, but about
+  1 second with 300 aisles/sections and 3 seconds with 500.
 - "Probably running low?" needs two purchases on different days before it says anything, and
   uses UTC calendar days (a late-evening purchase in the US may count as the next day).
 - The walking route learns from the order you **tap** items, which is only your walking order

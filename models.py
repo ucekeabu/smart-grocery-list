@@ -169,6 +169,10 @@ class TripItem(db.Model):
     __table_args__ = (
         # The same item can't appear twice on one trip.
         UniqueConstraint("trip_id", "item_id", name="one_row_per_item_per_trip"),
+        # Never reuse the id of a removed row. Without this, SQLite gives a
+        # new row the id of the last deleted one, and a second phone still
+        # showing the removed row would check off (or remove) the new one.
+        {"sqlite_autoincrement": True},
     )
 
     def __repr__(self):
@@ -178,8 +182,9 @@ class TripItem(db.Model):
 class PurchaseHistory(db.Model):
     """A record that I actually bought something.
 
-    Created when a trip item is checked off; deleted again if that
-    check-off is undone (it was a mistake, not a purchase).
+    Created when a trip item is checked off (deleted again if that
+    check-off is undone: it was a mistake, not a purchase), or when I save
+    a receipt (see ReceiptLine).
     """
 
     id = db.Column(db.Integer, primary_key=True)
@@ -203,6 +208,12 @@ class PurchaseHistory(db.Model):
     item = db.relationship("Item", back_populates="purchases")
     store = db.relationship("Store")
     trip_item = db.relationship("TripItem", back_populates="purchase")
+
+    __table_args__ = (
+        # "Was Milk already bought that day?" (receipts) and "when was Milk
+        # bought?" (restocking) look purchases up by item and time.
+        Index("ix_purchase_item_day", "item_id", "purchased_at"),
+    )
 
     def __repr__(self):
         return f"<Purchase item={self.item_id} at={self.purchased_at}>"
@@ -346,3 +357,60 @@ class AppSetting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(40), nullable=False, unique=True)
     value = db.Column(db.String(40), nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Upgrading a database made by an older version of the app
+# ---------------------------------------------------------------------------
+
+
+def upgrade_database():
+    """Bring an existing database up to date. Safe to run on every start.
+
+    db.create_all() adds missing tables, but never changes existing ones, so
+    the two changes made after the first release are done here:
+    1. The purchase index (CREATE INDEX IF NOT EXISTS does nothing if it's there).
+    2. trip_item gets AUTOINCREMENT (see TripItem). SQLite can't add that
+       to an existing table, so the table is rebuilt with the same rows,
+       following SQLite's own recipe: foreign keys off, rename the old
+       table, create the new one, copy, drop the old one, check, all in
+       one transaction so a failure changes nothing.
+    """
+    with db.engine.connect() as connection:
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_purchase_item_day ON purchase_history (item_id, purchased_at)"
+        )
+        connection.commit()
+
+        table_sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trip_item'"
+        ).scalar()
+        if table_sql is None or "AUTOINCREMENT" in table_sql.upper():
+            return
+
+        # Must be set outside a transaction. Off: dropping the old table
+        # mustn't touch purchase_history's links to it. legacy_alter_table:
+        # renaming mustn't rewrite those links to point at the old name.
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.exec_driver_sql("PRAGMA legacy_alter_table=ON")
+        try:
+            # Python's sqlite3 doesn't start a transaction for ALTER/CREATE
+            # by itself, so start one, or a failure halfway would stick.
+            connection.exec_driver_sql("BEGIN")
+            connection.exec_driver_sql("ALTER TABLE trip_item RENAME TO trip_item_before_upgrade")
+            TripItem.__table__.create(connection)
+            columns = "id, trip_id, item_id, is_checked, checked_at, added_at"
+            connection.exec_driver_sql(
+                f"INSERT INTO trip_item ({columns}) SELECT {columns} FROM trip_item_before_upgrade"
+            )
+            connection.exec_driver_sql("DROP TABLE trip_item_before_upgrade")
+            problems = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if problems:
+                raise RuntimeError(f"Database upgrade stopped, broken links: {problems[:5]}")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.exec_driver_sql("PRAGMA legacy_alter_table=OFF")
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")

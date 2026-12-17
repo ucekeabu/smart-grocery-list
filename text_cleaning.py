@@ -1,10 +1,12 @@
-"""Cleaning up text typed by me or downloaded from the map.
+"""Cleaning up text typed by me, downloaded from the map or read from a receipt.
 
 Item names (services.py) and store names from OpenStreetMap
-(store_finder.py) are cleaned the same way, so this lives in its own
-small file that both can import.
+(store_finder.py) are cleaned the same way, and category guessing
+(services.py) and receipt matching (receipts.py) split text into words
+the same way, so these rules live in one small file they all import.
 """
 
+import re
 import unicodedata
 
 # Invisible "format" characters that are allowed to stay in a name,
@@ -59,3 +61,41 @@ def _is_between_symbols(name, position):
         return False
     before, after = name[position - 1], name[position + 1]
     return not (before.isalnum() or before.isspace() or after.isalnum() or after.isspace())
+
+
+def words(text):
+    r"""Lower-case words in text: "2% Milk 🥛" -> ["milk"].
+
+    [^\W\d_]+ = runs of letters only (in any alphabet), so digits,
+    punctuation and emoji split words apart and are otherwise ignored.
+    NFKC turns look-alike forms (full-width letters, ligatures) into plain ones.
+    """
+    text = unicodedata.normalize("NFKC", tidy_text(text)).casefold()
+    return re.findall(r"[^\W\d_]+", text)
+
+
+def singular(word):
+    """A rough English singular, good enough for matching words:
+    berries -> berry, tomatoes -> tomato, peaches -> peach, eggs -> egg.
+
+    Both sides of a comparison go through this, so they only need to end up
+    the SAME, not correct English: "cookie" and "cookies" both become
+    "cooky", "brioche" and "brioches" both become "brioch".
+    """
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif word.endswith("oes") or word.endswith(("ches", "shes", "sses", "xes")):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    # Make the singular forms match what the plural rules above produce.
+    if len(word) > 3 and word.endswith("ie"):
+        word = word[:-2] + "y"
+    elif word.endswith(("che", "she")):
+        word = word[:-1]
+    return word
+
+
+def singular_words(text):
+    """Lower-case singular words: "Cherry Tomatoes!" -> ["cherry", "tomato"]."""
+    return [singular(word) for word in words(text)]

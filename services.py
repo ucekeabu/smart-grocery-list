@@ -19,7 +19,7 @@ import receipts
 import restock
 import route_order
 import store_finder
-from text_cleaning import tidy_text
+from text_cleaning import singular, singular_words, tidy_text
 
 from models import (
     TRIP_ACTIVE,
@@ -102,6 +102,11 @@ def saving_changes(message_if_conflict):
     except IntegrityError:
         db.session.rollback()
         raise ConflictError(message_if_conflict)
+    except Exception:
+        # Any other stop (e.g. a GroceryError raised inside the block) also
+        # throws away the half-made changes, so they can't be saved later.
+        db.session.rollback()
+        raise
 
 
 def retry_once_if_conflict(action):
@@ -194,16 +199,28 @@ def get_or_create_active_trip():
     """
     trip = get_active_trip()
     if trip is None:
-        trip = Trip(status=TRIP_ACTIVE, started_at=utc_now())
-        db.session.add(trip)
-        db.session.flush()  # Gives the trip an id we can use right away.
-        if setting_is_on(AUTO_ADD_DUE):
-            # Opted in on Pantry: start every new trip with what's probably
-            # running low. Off unless I turn it on.
-            for suggestion in get_restock_suggestions():
-                db.session.add(TripItem(trip_id=trip.id, item_id=suggestion["item"].id, added_at=utc_now()))
-            db.session.flush()
+        trip = _start_trip(utc_now())
+        _add_due_items_if_wanted(trip)
     return trip
+
+
+def _start_trip(now):
+    """A new, empty active trip (not committed). Every new trip starts here."""
+    trip = Trip(status=TRIP_ACTIVE, started_at=now)
+    db.session.add(trip)
+    db.session.flush()  # Gives the trip an id we can use right away.
+    return trip
+
+
+def _add_due_items_if_wanted(trip):
+    """If I ticked "Add these to each new trip automatically" in Pantry, put
+    what's probably running low on this new trip. Off unless I turn it on.
+    (Suggestions already leave out anything on the trip, e.g. carried over.)"""
+    if not setting_is_on(AUTO_ADD_DUE):
+        return
+    for suggestion in get_restock_suggestions():
+        db.session.add(TripItem(trip_id=trip.id, item_id=suggestion["item"].id, added_at=trip.started_at))
+    db.session.flush()
 
 
 # A trip with no activity for this long counts as over, even if Finish trip
@@ -254,10 +271,15 @@ def find_trip_item(trip, item):
 
 def _put_item_on_trip(item):
     """Make sure the item is on the active trip. Returns a message."""
+    had_a_trip = get_active_trip() is not None
     trip = get_or_create_active_trip()
     trip_item = find_trip_item(trip, item)
     if trip_item is None:
         db.session.add(TripItem(trip_id=trip.id, item_id=item.id, added_at=utc_now()))
+        return f"Added {item.display_name} to your trip."
+    if not had_a_trip and not trip_item.is_checked:
+        # The new trip's automatic additions (see _add_due_items_if_wanted)
+        # already included it: from my point of view, it was just added.
         return f"Added {item.display_name} to your trip."
     if trip_item.is_checked:
         return f"You already bought {item.display_name} on this trip."
@@ -459,14 +481,21 @@ def check_off(trip_item_id, now=None):
     store_id = db.session.execute(
         db.select(Trip.store_id).where(Trip.id == trip_item.trip_id)
     ).scalar()
-    db.session.add(
-        PurchaseHistory(
-            item_id=trip_item.item_id,
-            store_id=store_id,
-            trip_item_id=trip_item_id,
-            purchased_at=now,
+    from_receipt = _receipt_purchase_same_day(trip_item.item_id, now)
+    if from_receipt is not None:
+        # I already scanned a receipt with this on it, that day: it's the
+        # same purchase, so link it to this check-off instead of adding a
+        # second one.
+        from_receipt.trip_item_id = trip_item_id
+    else:
+        db.session.add(
+            PurchaseHistory(
+                item_id=trip_item.item_id,
+                store_id=store_id,
+                trip_item_id=trip_item_id,
+                purchased_at=now,
+            )
         )
-    )
     try:
         db.session.commit()
     except IntegrityError:
@@ -493,10 +522,25 @@ def undo_check_off(trip_item_id):
     )
     if changed == 0:
         return _explain_lost_race(trip_item_id)
-    PurchaseHistory.query.filter_by(trip_item_id=trip_item_id).delete(synchronize_session=False)
+    purchase = PurchaseHistory.query.filter_by(trip_item_id=trip_item_id).first()
+    if purchase is not None:
+        confirming_line = _receipt_line_confirming(purchase)
+        if confirming_line is not None:
+            # A receipt I saved confirms this purchase: keep it, just no
+            # longer as this check-off, and let the receipt line own it.
+            purchase.trip_item_id = None
+            confirming_line.purchase_id = purchase.id
+        else:
+            db.session.delete(purchase)
     db.session.commit()
     db.session.expire_all()
     return get_row(TripItem, trip_item_id)
+
+
+def item_id_on_trip_row(trip_item_id):
+    """Which item a trip row is for (None if the row is gone)."""
+    trip_item = get_row(TripItem, trip_item_id)
+    return trip_item.item_id if trip_item else None
 
 
 def remove_from_trip(trip_item_id):
@@ -523,6 +567,12 @@ def remove_from_trip(trip_item_id):
     return name
 
 
+# Returned when the trip was finished already (by a double tap or the other
+# phone). The route checks for it, so it only offers Undo when THIS tap
+# finished the trip.
+ALREADY_FINISHED = "That trip is already finished."
+
+
 def finish_trip(trip_id, carry_over_unchecked=True, now=None):
     """Complete a trip. Returns a message for the user.
 
@@ -535,7 +585,7 @@ def finish_trip(trip_id, carry_over_unchecked=True, now=None):
     if trip is None:
         raise GroceryError("That trip doesn't exist.")
     if trip.status == TRIP_COMPLETED:
-        return "That trip is already finished."
+        return ALREADY_FINISHED
 
     carried_count = 0
     try:
@@ -561,15 +611,15 @@ def finish_trip(trip_id, carry_over_unchecked=True, now=None):
             bought_count = sum(1 for ti in trip.trip_items if ti.is_checked)
 
             if carry_over_unchecked and unchecked_item_ids:
-                next_trip = Trip(status=TRIP_ACTIVE, started_at=now)
-                db.session.add(next_trip)
-                db.session.flush()
+                next_trip = _start_trip(now)
                 for item_id in unchecked_item_ids:
                     db.session.add(TripItem(trip_id=next_trip.id, item_id=item_id, added_at=now))
+                db.session.flush()
                 carried_count = len(unchecked_item_ids)
+                _add_due_items_if_wanted(next_trip)
     except TripAlreadyFinished:
         db.session.rollback()
-        return "That trip is already finished."
+        return ALREADY_FINISHED
 
     message = f"Trip finished. You bought {bought_count} item{'s' if bought_count != 1 else ''}."
     if carried_count:
@@ -592,8 +642,11 @@ def reopen_trip(trip_id, now=None):
     """Undo "Finish trip": make it the active trip again. Returns a message.
 
     Items carried over to the new trip go back to where they were, and
-    anything added to the new trip since joins the old one. Refused once
-    something on the new trip was checked off, or after REOPEN_TRIP_WITHIN.
+    anything added to the new trip since joins the old one. Refused:
+    - after REOPEN_TRIP_WITHIN, or if a later trip was finished since;
+    - once something on the new trip was checked off (it's real shopping);
+    - if something I bought on the old trip was added again since (it
+      can't be "bought" and "still to buy" on one trip).
     Purchases are never touched: they were real either way.
     """
     now = now or utc_now()
@@ -602,25 +655,45 @@ def reopen_trip(trip_id, now=None):
         raise GroceryError("That trip can't be reopened.")
     if now - trip.completed_at > REOPEN_TRIP_WITHIN:
         raise GroceryError("That trip was finished a while ago, so it stays finished.")
+    finished_later = Trip.query.filter(
+        Trip.status == TRIP_COMPLETED, Trip.completed_at > trip.completed_at
+    ).first()
+    if finished_later is not None:
+        raise GroceryError("You've finished another trip since, so this one stays finished.")
     new_trip = get_active_trip()
     if new_trip is not None and any(trip_item.is_checked for trip_item in new_trip.trip_items):
         raise GroceryError("You've already checked things off on your new trip, so the old one stays finished.")
 
+    bought_on_old_trip = {ti.item_id for ti in trip.trip_items if ti.is_checked}
+    left_on_old_trip = {ti.item_id for ti in trip.trip_items if not ti.is_checked}
+    if new_trip is not None:
+        added_again = [ti.item.display_name for ti in new_trip.trip_items if ti.item_id in bought_on_old_trip]
+        if added_again:
+            raise GroceryError(f"You've added {added_again[0]} again since, so the old trip stays finished.")
+
     with saving_changes(TRY_AGAIN_MESSAGE):
         if new_trip is not None:
-            items_on_old_trip = {trip_item.item_id for trip_item in trip.trip_items}
-            for trip_item in list(new_trip.trip_items):
-                if trip_item.item_id in items_on_old_trip:
-                    db.session.delete(trip_item)    # a carried-over copy
-                else:
-                    trip_item.trip_id = trip.id     # added since: keep it
+            # Guarded writes (see "Two phones can tap..."): each one only
+            # touches rows that are still unchecked, so a check-off on the
+            # other phone a moment ago is never deleted or moved.
+            unchecked_on_new_trip = TripItem.query.filter(
+                TripItem.trip_id == new_trip.id, TripItem.is_checked.is_(False)
+            )
+            # Carried-over copies: the old trip still has these rows.
+            unchecked_on_new_trip.filter(TripItem.item_id.in_(left_on_old_trip)).delete(
+                synchronize_session=False)
+            # Added since: move them to the old trip.
+            unchecked_on_new_trip.filter(TripItem.item_id.notin_(left_on_old_trip)).update(
+                {"trip_id": trip.id}, synchronize_session=False)
+            # Anything left on the new trip was checked off meanwhile: stop,
+            # and undo all of the above.
+            if TripItem.query.filter_by(trip_id=new_trip.id).count() > 0:
+                raise ConflictError("You've already checked things off on your new trip, "
+                                    "so the old one stays finished.")
             if trip.store_id is None:
                 trip.store_id = new_trip.store_id
-            db.session.flush()
-            # Forget the new trip's list as loaded above: deleting a trip
-            # also deletes its items, and the moved ones aren't its any more.
+            # Only one trip can be active, so the new (now empty) one goes first.
             db.session.expire(new_trip, ["trip_items"])
-            # Only one trip can be active, so the new one goes first.
             db.session.delete(new_trip)
             db.session.flush()
         reopened = (
@@ -668,10 +741,11 @@ def get_pantry_rows():
 # Smart nudges: "Probably running low?"
 # ---------------------------------------------------------------------------
 #
-# The idea, kept simple on purpose:
+# The idea, kept simple on purpose (the maths is in restock.py):
 #   1. Take the days a staple was bought (several on one day count once).
-#   2. Average the gaps between those days, e.g. bought on the 1st, 8th and
-#      15th -> gaps of 7 and 7 -> "usually every 7 days".
+#   2. Take the gaps between those days and their middle value (median) over
+#      the last 5 gaps, e.g. gaps 7, 7, 21, 7 -> "usually every 7 days".
+#      The median ignores one odd gap (a holiday) better than an average.
 #   3. If it has been at least that long since the last purchase, suggest it.
 # It's an estimate from shopping habits, not a count of what's in the house.
 # Undone check-offs never reach this: undo deletes the purchase record.
@@ -739,8 +813,9 @@ def _snoozed_item_ids(today):
 def get_restock_suggestions(today=None):
     """Staples that are probably running low, most overdue first.
 
-    Leaves out one-off items (only staples are checked) and anything
-    already on the active trip, bought or not.
+    Checks staples and frequently bought items (see frequent_item_ids), and
+    leaves out anything already on the active trip, bought or not, and
+    anything I said "Not yet" to.
 
     Returns a list of dicts: {"item": Item, "usual_days": 7, "days_since_last": 9}
     with the days rounded to whole numbers for display.
@@ -750,7 +825,7 @@ def get_restock_suggestions(today=None):
     hidden = _snoozed_item_ids(today)
     # Staples, plus items I don't keep in Pantry but buy often anyway
     # (e.g. found on receipts): their rhythm is just as real.
-    frequent = {row["item"].id for row in most_bought(today) if row["is_frequent"]}
+    frequent = frequent_item_ids(today)
     staples = [item for item in Item.query.filter(Item.is_staple.is_(True) | Item.id.in_(frequent))
                if item.id not in on_trip and item.id not in hidden]
     days_by_item = purchase_days_by_item([item.id for item in staples])
@@ -1048,6 +1123,11 @@ def toggle_favorite(store_id, wanted=None):
     return store
 
 
+def all_stores():
+    """Every saved store, A-Z (for the receipt's "Where?" list)."""
+    return Store.query.order_by(Store.name).all()
+
+
 def get_current_store():
     """The store chosen for the active trip, or None."""
     trip = get_active_trip()
@@ -1225,34 +1305,10 @@ def guess_category(name):
     return best_category
 
 
-def _words_of(text):
-    """Lower-case singular words: "Cherry Tomatoes!" -> ["cherry", "tomato"]."""
-    text = unicodedata.normalize("NFKC", tidy_text(text)).casefold()
-    # [^\W\d_]+ = runs of letters only (in any alphabet), so digits,
-    # punctuation and emoji split words apart and are otherwise ignored.
-    return [_singular(word) for word in re.findall(r"[^\W\d_]+", text)]
-
-
-def _singular(word):
-    """A rough English singular, good enough for matching keywords:
-    berries -> berry, tomatoes -> tomato, peaches -> peach, eggs -> egg.
-
-    Keywords go through this too, so both sides only need to end up the
-    SAME, not correct English: "cookie" and "cookies" both become "cooky",
-    "brioche" and "brioches" both become "brioch".
-    """
-    if len(word) > 4 and word.endswith("ies"):
-        word = word[:-3] + "y"
-    elif word.endswith("oes") or word.endswith(("ches", "shes", "sses", "xes")):
-        word = word[:-2]
-    elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        word = word[:-1]
-    # Make the singular forms match what the plural rules above produce.
-    if len(word) > 3 and word.endswith("ie"):
-        word = word[:-2] + "y"
-    elif word.endswith(("che", "she")):
-        word = word[:-1]
-    return word
+# The word rules live in text_cleaning.py, shared with receipts.py so a
+# receipt line and a category keyword are split into words the same way.
+_words_of = singular_words
+_singular = singular
 
 
 def _find_phrase(words, phrase):
@@ -1595,6 +1651,7 @@ def walking_route(store, extra_places=()):
 
 def _learned_positions(store_id):
     """{section label (lower case): saved walking position} for one store.
+    (Called "learned" for history: Stage 4 learned these from trips.)
 
     These SectionOrder rows are a starting guess (the sample data has some),
     not something trips change any more: see walking_route."""
@@ -1606,7 +1663,8 @@ def _learned_positions(store_id):
 
 
 def find_section_order(store_id, section_label):
-    """A store's learned walking position for a section, ignoring case, or None.
+    """A store's saved walking position (a starting guess) for a section,
+    ignoring case, or None.
     (The oldest row wins if case variants were ever saved, so it's always the same one.)"""
     for existing in SectionOrder.query.filter_by(store_id=store_id).order_by(SectionOrder.id):
         if existing.section_label.casefold() == section_label.casefold():
@@ -1730,20 +1788,32 @@ FREQUENT_MIN_DAYS = 4
 FREQUENT_WINDOW_DAYS = 120
 
 
-def most_bought(today=None, limit=10):
-    """My most bought items lately, most first.
-
-    Counts distinct DAYS in the last FREQUENT_WINDOW_DAYS (from trips and
-    receipts alike), so buying three on one day counts once.
-    Returns [{"item", "days", "is_frequent", "is_staple"}].
-    """
-    today = today or utc_now().date()
+def _recent_purchase_days(today):
+    """{item_id: set of days bought} over the last FREQUENT_WINDOW_DAYS,
+    from trips and receipts alike. A set, so three on one day count once."""
     since = datetime.combine(today - timedelta(days=FREQUENT_WINDOW_DAYS), time())
     days_by_item = {}
     for purchase in PurchaseHistory.query.filter(PurchaseHistory.purchased_at >= since):
         days_by_item.setdefault(purchase.item_id, set()).add(purchase.purchased_at.date())
+    return days_by_item
+
+
+def frequent_item_ids(today=None):
+    """Ids of every item bought on at least FREQUENT_MIN_DAYS days lately."""
+    today = today or utc_now().date()
+    return {item_id for item_id, days in _recent_purchase_days(today).items()
+            if len(days) >= FREQUENT_MIN_DAYS}
+
+
+def most_bought(today=None, limit=10):
+    """My most bought items lately, most first (for "Your most bought").
+
+    Counts distinct DAYS in the last FREQUENT_WINDOW_DAYS.
+    Returns [{"item", "days", "is_frequent", "is_staple"}].
+    """
+    today = today or utc_now().date()
     rows = []
-    for item_id, days in days_by_item.items():
+    for item_id, days in _recent_purchase_days(today).items():
         if len(days) < 2:
             continue
         item = db.session.get(Item, item_id)
@@ -1793,6 +1863,21 @@ def review_receipt(text, today=None):
     return {"purchased_on": found or today, "date_found": found is not None, "rows": rows}
 
 
+def receipt_lines_left_out(text):
+    """How many product lines review_receipt didn't show (over MAX_RECEIPT_LINES)."""
+    text = (text or "")[:MAX_RECEIPT_TEXT]
+    return max(0, len(receipts.product_lines(text)) - MAX_RECEIPT_LINES)
+
+
+def review_from_form(rows, raw_date):
+    """The review screen again, from what I sent (after an error), so
+    nothing I typed is lost. Rows not matching an existing item keep their
+    "New" note."""
+    existing = {normalize_name(name) for name in all_item_names()}
+    return {"purchased_on": raw_date or "", "date_found": True,
+            "rows": [{**row, "matched": normalize_name(row.get("name") or "") in existing} for row in rows]}
+
+
 def parse_receipt_date(raw_date, today=None):
     """The date from the review form (YYYY-MM-DD), checked, or a GroceryError."""
     today = today or utc_now().date()
@@ -1807,24 +1892,90 @@ def parse_receipt_date(raw_date, today=None):
     return purchased_on
 
 
-def _already_bought_that_day(item_id, purchased_on):
-    start = datetime.combine(purchased_on, time())
-    return PurchaseHistory.query.filter(
+# Receipts and trips meet here. A receipt says a LOCAL date ("12/16"); a
+# check-off is saved in UTC. The app doesn't know my time zone, so a
+# check-off counts as "that day" if it was that date anywhere on Earth:
+# from 14 hours before the date starts in UTC (UTC+14) to 12 hours after
+# it ends (UTC-12). An 8 pm check-off in New York (1 am UTC the next day)
+# then matches its receipt. The price: something bought on a trip late one
+# evening and again (on a receipt) the next day counts once.
+EARLIEST_TIME_ZONE = timedelta(hours=14)
+LATEST_TIME_ZONE = timedelta(hours=12)
+RECEIPT_TIME_OF_DAY = time(12)  # receipts have no time: noon, saved as UTC
+
+
+def _could_be_that_day(moment, day):
+    """True if this UTC moment was on `day` in some time zone."""
+    start = datetime.combine(day, time()) - EARLIEST_TIME_ZONE
+    end = datetime.combine(day + timedelta(days=1), time()) + LATEST_TIME_ZONE
+    return start <= moment < end
+
+
+def _purchase_that_day(item_id, purchased_on):
+    """A purchase of this item already recorded for a receipt's date, or None:
+    another receipt's for that exact date, or a check-off that could have
+    been that day (see above)."""
+    nearby = PurchaseHistory.query.filter(
         PurchaseHistory.item_id == item_id,
-        PurchaseHistory.purchased_at >= start,
-        PurchaseHistory.purchased_at < start + timedelta(days=1),
-    ).first() is not None
+        PurchaseHistory.purchased_at >= datetime.combine(purchased_on, time()) - EARLIEST_TIME_ZONE,
+        PurchaseHistory.purchased_at < datetime.combine(purchased_on + timedelta(days=2), time()),
+    ).order_by(PurchaseHistory.id)
+    for purchase in nearby:
+        if purchase.trip_item_id is None:
+            if purchase.purchased_at.date() == purchased_on:
+                return purchase
+        elif _could_be_that_day(purchase.purchased_at, purchased_on):
+            return purchase
+    return None
+
+
+def _receipt_line_confirming(purchase):
+    """A saved receipt line for the same item and day as this check-off's
+    purchase, or None. (A line's purchase_id is the purchase it created, or
+    None when it found this check-off already recorded.)"""
+    lines = (ReceiptLine.query.join(ReceiptImport)
+             .filter(ReceiptLine.item_id == purchase.item_id)
+             .order_by(ReceiptLine.id))
+    for line in lines:
+        if line.purchase_id in (None, purchase.id) and _could_be_that_day(
+                purchase.purchased_at, line.receipt.purchased_on):
+            return line
+    return None
+
+
+def _receipt_purchase_same_day(item_id, moment):
+    """A purchase from a receipt (not yet linked to a check-off) whose date
+    could be the day of this check-off, or None."""
+    nearby = PurchaseHistory.query.filter(
+        PurchaseHistory.item_id == item_id,
+        PurchaseHistory.trip_item_id.is_(None),
+        PurchaseHistory.purchased_at >= moment - timedelta(days=2),
+        PurchaseHistory.purchased_at <= moment + timedelta(days=2),
+    ).order_by(PurchaseHistory.id)
+    for purchase in nearby:
+        is_from_receipt = ReceiptLine.query.filter_by(purchase_id=purchase.id).first() is not None
+        if is_from_receipt and _could_be_that_day(moment, purchase.purchased_at.date()):
+            return purchase
+    return None
 
 
 def save_receipt(rows, raw_date, store_id=None, today=None):
     """Save the lines I confirmed on the review screen. Returns a message.
+    (Same as import_receipt, for callers that don't need the receipt's id.)"""
+    message, _receipt_id = import_receipt(rows, raw_date, store_id, today)
+    return message
+
+
+def import_receipt(rows, raw_date, store_id=None, today=None):
+    """Save the lines I confirmed on the review screen.
+    Returns (message, receipt id), the id for "Undo".
 
     rows: [{"raw": receipt text, "name": generic product name,
             "detail": optional brand/variant, "include": bool}].
     Each included line becomes a purchase of the named item on the
     receipt's date, unless that item already has a purchase that day (say,
-    checked off on a trip): then nothing new is recorded, so the trip and
-    the receipt never count the same shopping twice.
+    checked off on a trip): then nothing new is recorded, so the trip
+    and the receipt never count the same shopping twice.
     """
     purchased_on = parse_receipt_date(raw_date, today)
     store = get_row(Store, store_id) if store_id else None
@@ -1841,40 +1992,74 @@ def save_receipt(rows, raw_date, store_id=None, today=None):
 
     fingerprint = receipts.receipt_fingerprint(purchased_on, store.id if store else None,
                                                [raw for raw, _, _ in chosen])
+    already_saved = "This receipt was already saved, so nothing was added."
     if ReceiptImport.query.filter_by(fingerprint=fingerprint).first() is not None:
-        raise GroceryError("This receipt was already saved, so nothing was added.")
+        raise GroceryError(already_saved)
 
     recorded = already = 0
-    with saving_changes("This receipt was already saved, so nothing was added."):
-        receipt = ReceiptImport(store_id=store.id if store else None, purchased_on=purchased_on,
-                                fingerprint=fingerprint)
-        db.session.add(receipt)
-        db.session.flush()
-        for raw, name, detail in chosen:
-            item = find_item_by_name(name)
-            if item is None:
-                # New things from a receipt start as one-offs; I can make
-                # them staples in Pantry ("Make staple") if I keep buying them.
-                item = Item(display_name=name, normalized_name=normalize_name(name),
-                            category=guess_category(name), is_staple=False)
-                db.session.add(item)
-                db.session.flush()
-            purchase = None
-            if not _already_bought_that_day(item.id, purchased_on):
-                purchase = PurchaseHistory(item_id=item.id, store_id=receipt.store_id,
-                                           purchased_at=datetime.combine(purchased_on, time(12)))
-                db.session.add(purchase)
-                db.session.flush()
-                recorded += 1
-            else:
-                already += 1
-            db.session.add(ReceiptLine(receipt_id=receipt.id, raw_text=raw, item_id=item.id,
-                                       detail=detail, purchase_id=purchase.id if purchase else None))
-            _remember_receipt_wording(raw, item.id)
+    try:
+        with saving_changes(TRY_AGAIN_MESSAGE):
+            receipt = ReceiptImport(store_id=store.id if store else None, purchased_on=purchased_on,
+                                    fingerprint=fingerprint)
+            db.session.add(receipt)
+            db.session.flush()
+            for raw, name, detail in chosen:
+                item = find_item_by_name(name)
+                if item is None:
+                    # New things from a receipt start as one-offs; I can make
+                    # them staples ("+ Pantry") if I keep buying them.
+                    item = Item(display_name=name, normalized_name=normalize_name(name),
+                                category=guess_category(name), is_staple=False)
+                    db.session.add(item)
+                    db.session.flush()
+                purchase = None
+                if _purchase_that_day(item.id, purchased_on) is None:
+                    purchase = PurchaseHistory(item_id=item.id, store_id=receipt.store_id,
+                                               purchased_at=datetime.combine(purchased_on, RECEIPT_TIME_OF_DAY))
+                    db.session.add(purchase)
+                    db.session.flush()
+                    recorded += 1
+                else:
+                    # Already recorded (e.g. checked off on a trip): the line
+                    # is kept for reference, without a purchase of its own.
+                    already += 1
+                db.session.add(ReceiptLine(receipt_id=receipt.id, raw_text=raw, item_id=item.id,
+                                           detail=detail, purchase_id=purchase.id if purchase else None))
+                _remember_receipt_wording(raw, item.id)
+            receipt_id = receipt.id
+    except ConflictError:
+        # Two phones saving the same receipt at once: the database's unique
+        # fingerprint stops the second. Anything else: please try again.
+        if ReceiptImport.query.filter_by(fingerprint=fingerprint).first() is not None:
+            raise GroceryError(already_saved)
+        raise
     message = f"Saved {recorded} purchase{'s' if recorded != 1 else ''} from your receipt."
     if already:
         message += f" {already} {'was' if already == 1 else 'were'} already recorded that day."
-    return message
+    return message, receipt_id
+
+
+def undo_receipt(receipt_id):
+    """"Undo" after saving a receipt: remove it and the purchases it added.
+
+    Purchases that were already there (checked off on a trip) stay: the
+    receipt only pointed at them. Remembered wordings stay too: they're
+    still right. Safe to call twice. Returns a message.
+    """
+    receipt = get_row(ReceiptImport, receipt_id)
+    if receipt is None:
+        return "That receipt was already removed."
+    with saving_changes(TRY_AGAIN_MESSAGE):
+        for line in receipt.lines:
+            purchase = db.session.get(PurchaseHistory, line.purchase_id) if line.purchase_id else None
+            if purchase is None:
+                continue
+            others = ReceiptLine.query.filter(ReceiptLine.purchase_id == purchase.id,
+                                              ReceiptLine.receipt_id != receipt.id).first()
+            if purchase.trip_item_id is None and others is None:
+                db.session.delete(purchase)
+        db.session.delete(receipt)
+    return "Removed that receipt and the purchases it added."
 
 
 def _remember_receipt_wording(raw, item_id):

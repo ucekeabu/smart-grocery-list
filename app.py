@@ -24,6 +24,7 @@ from flask import (
     Flask,
     current_app,
     flash,
+    make_response,
     redirect,
     render_template,
     request,
@@ -34,7 +35,7 @@ from flask_wtf.csrf import CSRFError, CSRFProtect
 
 import services
 import store_finder
-from models import TripItem, db
+from models import db, upgrade_database
 
 # Paths are based on this file's location, not on the folder the app was
 # started from. Otherwise "python grocery-app/app.py" from another folder
@@ -124,6 +125,7 @@ def create_app(test_config=None):
         # tables, so it is safe on every start. (It also means a changed
         # column in a later stage needs a small migration; see README.)
         db.create_all()
+        upgrade_database()  # changes create_all can't make (see models.py)
 
     # {{ meters|distance }} in templates -> "80 m" / "1.4 km".
     app.add_template_filter(store_finder.format_distance, "distance")
@@ -224,6 +226,11 @@ def add_security_headers(response):
     response.headers["Referrer-Policy"] = "same-origin"
     # Only this site may ask for location; nobody may use the camera or mic.
     response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
+    # The pages may only send data to this site, and fetch from the pinned
+    # CDN. Above all for the receipt reader: it runs CDN code next to my
+    # photo, and this stops that code sending it anywhere else. (Only
+    # connect-src: a full policy would block the Tailwind CDN's styles.)
+    response.headers["Content-Security-Policy"] = "connect-src 'self' https://cdn.jsdelivr.net"
     if current_app.config["IS_PRODUCTION"]:
         # Tell browsers to always use HTTPS for this site from now on.
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
@@ -480,7 +487,14 @@ def add_manual_store():
 
 @pages.post("/stores/<int:store_id>/favorite")
 def favorite_store(store_id):
-    wanted = {"1": True, "0": False}.get(request.form.get("favorite"))
+    # "1" = make it a favorite, "0" = not; anything else (an old page) = flip it.
+    choice = request.form.get("favorite")
+    if choice == "1":
+        wanted = True
+    elif choice == "0":
+        wanted = False
+    else:
+        wanted = None
     store = services.toggle_favorite(store_id, wanted)
     word = "Added to" if store.is_favorite else "Removed from"
     message = f"{word} favorites: {store.name}."
@@ -582,13 +596,17 @@ def receipts_page(**values):
     """The receipt page: scan or paste, review, and "Most bought"."""
     return render_template(
         "receipts.html", active_tab="pantry", hide_add_bar=True,
-        most_bought=services.most_bought(), stores=services.Store.query.order_by(services.Store.name).all(),
+        most_bought=services.most_bought(), stores=services.all_stores(),
         current_store=services.get_current_store(), pantry_names=services.all_item_names(), **values,
     )
 
 
 @pages.get("/receipts")
 def receipts():
+    # Right after saving, ?saved=<id> puts an Undo button on the message.
+    saved_id = request.args.get("saved", type=int)
+    if saved_id and services.get_row(services.ReceiptImport, saved_id):
+        return receipts_page(undo_url=url_for("pages.undo_receipt", receipt_id=saved_id))
     return receipts_page()
 
 
@@ -598,7 +616,8 @@ def review_receipt():
     if not review["rows"]:
         return receipts_page(error="No product lines found. Try a sharper photo, or type the items in the box.",
                              receipt_text=request.form.get("receipt_text", "")[:services.MAX_RECEIPT_TEXT])
-    return receipts_page(review=review)
+    return receipts_page(review=review,
+                         lines_left_out=services.receipt_lines_left_out(request.form.get("receipt_text")))
 
 
 def rows_from_review_form(form):
@@ -621,13 +640,24 @@ def save_receipt():
     form = request.form
     rows = rows_from_review_form(form)
     try:
-        message = services.save_receipt(rows, form.get("purchased_on"), form.get("store_id", type=int))
+        message, receipt_id = services.import_receipt(rows, form.get("purchased_on"),
+                                                      form.get("store_id", type=int))
     except services.GroceryError as problem:
         # Show the review again with everything I typed, so nothing is lost.
-        review = {"purchased_on": form.get("purchased_on", ""), "date_found": True,
-                  "rows": [{**row, "matched": True} for row in rows]}
+        review = services.review_from_form(rows, form.get("purchased_on"))
         return receipts_page(review=review, error=str(problem), chosen_store_id=form.get("store_id", type=int))
     flash(message, "success")
+    return redirect(url_for("pages.receipts", saved=receipt_id))
+
+
+@pages.post("/receipts/<int:receipt_id>/undo")
+def undo_receipt(receipt_id):
+    flash(services.undo_receipt(receipt_id), "success")
+    if is_htmx_request():
+        # The Undo button is an HTMX form; ask it to load the whole page again.
+        response = make_response("", 204)
+        response.headers["HX-Redirect"] = url_for("pages.receipts")
+        return response
     return redirect(url_for("pages.receipts"))
 
 
@@ -693,8 +723,7 @@ def undo_item(trip_item_id):
 
 @pages.post("/trip-items/<int:trip_item_id>/remove")
 def remove_trip_item(trip_item_id):
-    trip_item = services.get_row(TripItem, trip_item_id)
-    item_id = trip_item.item_id if trip_item else None
+    item_id = services.item_id_on_trip_row(trip_item_id)  # for Undo, before it's gone
     name = services.remove_from_trip(trip_item_id)
     return show_page("trip", message=f"Removed {name} from this trip.",
                      undo_url=url_for("pages.put_back_item", item_id=item_id))
@@ -709,6 +738,9 @@ def put_back_item(item_id):
 def finish_trip(trip_id):
     carry_over = request.form.get("carry_over") == "1"
     message = services.finish_trip(trip_id, carry_over)
+    if message == services.ALREADY_FINISHED:
+        # Finished by a double tap or the other phone: nothing to undo HERE.
+        return show_page("trip", message=message)
     return show_page("trip", message=message,
                      undo_url=url_for("pages.reopen_trip", trip_id=trip_id))
 
